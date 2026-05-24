@@ -218,3 +218,6 @@ results_*.json
 
 # GitHub
 .github
+
+# Result
+.results/
