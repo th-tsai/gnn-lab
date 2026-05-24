@@ -217,7 +217,4 @@ results_*.json
 .claude/
 
 # GitHub
-.github
-
-# Result
-.results/
+.github/
