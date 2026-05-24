@@ -1,0 +1,12 @@
+# ENZYMES: 600 graphs, 6 classes (enzyme family), avg 32.6 nodes
+# 6-class problem — tests multi-class handling.
+# GAT tends to work well here due to structural variety across enzyme families.
+dataset: ENZYMES
+model: gin
+hidden_channels: 64
+num_layers: 5
+dropout: 0.5
+lr: 0.01
+epochs: 200
+batch_size: 32
+seed: 42

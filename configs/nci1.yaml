@@ -1,0 +1,12 @@
+# NCI1: 4,110 graphs, 2 classes (anti-cancer activity), avg 29.9 nodes
+# Larger dataset — surfaces scalability differences between architectures.
+# Use a higher batch size for speed; GIN typically performs best here.
+dataset: NCI1
+model: gin
+hidden_channels: 64
+num_layers: 5
+dropout: 0.5
+lr: 0.01
+epochs: 300
+batch_size: 64
+seed: 42
