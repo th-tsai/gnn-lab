@@ -104,3 +104,65 @@ def test_kfold_no_overlap(mutag):
     n_test = len(test_loader.dataset)
     assert n_train + n_val + n_test == len(mutag)
     assert n_test == pytest.approx(len(mutag) / 10, abs=2)
+
+
+def test_reproducible_same_seed(mutag):
+    import torch
+
+    from gnn_lab.model import GIN
+    from gnn_lab.train import train_epoch
+
+    def run_one():
+        torch.manual_seed(0)
+        train_loader, _, _ = get_kfold_loaders(mutag, fold=0, k=10, seed=0)
+        model = GIN(mutag.num_node_features, 32, 3, mutag.num_classes)
+        opt = torch.optim.Adam(model.parameters())
+        return train_epoch(model, train_loader, opt, torch.device("cpu"))
+
+    loss1, acc1 = run_one()
+    loss2, acc2 = run_one()
+    assert abs(loss1 - loss2) < 1e-6
+    assert acc1 == acc2
+
+
+def test_no_majority_class_collapse_after_5_epochs(mutag):
+    import torch
+
+    from gnn_lab.model import GIN
+    from gnn_lab.train import train_epoch
+
+    torch.manual_seed(0)
+    train_loader, _, test_loader = get_kfold_loaders(mutag, fold=0, k=10, batch_size=32)
+    model = GIN(mutag.num_node_features, 32, 3, mutag.num_classes)
+    opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+    for _ in range(5):
+        train_epoch(model, train_loader, opt, torch.device("cpu"))
+
+    model.eval()
+    preds = []
+    for batch in test_loader:
+        edge_attr = getattr(batch, "edge_attr", None)
+        out = model(batch.x.float(), batch.edge_index, batch.batch, edge_attr)
+        preds.extend(out.argmax(dim=1).tolist())
+    assert len(set(preds)) > 1, (
+        f"Model predicts only class {set(preds).pop()} after 5 epochs — possible collapse."
+    )
+
+
+def test_gat_paper_differs_from_simplified(mutag):
+    """Sanity check that GAT_paper isn't accidentally identical to GAT."""
+    import torch
+
+    from gnn_lab.model import get_model
+
+    data = mutag[0]
+    batch = torch.zeros(data.num_nodes, dtype=torch.long)
+    torch.manual_seed(42)
+    m1 = get_model("gat", mutag.num_node_features, 16, 3, mutag.num_classes)
+    torch.manual_seed(42)
+    m2 = get_model("gat_paper", mutag.num_node_features, 16, 3, mutag.num_classes)
+    m1.eval()
+    m2.eval()
+    o1 = m1(data.x.float(), data.edge_index, batch)
+    o2 = m2(data.x.float(), data.edge_index, batch)
+    assert not torch.allclose(o1, o2, atol=1e-3)

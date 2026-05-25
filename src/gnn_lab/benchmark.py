@@ -52,7 +52,7 @@ def run_fold(
         edge_dim=edge_dim,
     ).to(device)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, fused=(device.type == "cuda"))
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=20, min_lr=1e-5
     )
@@ -181,6 +181,8 @@ def main() -> None:
                 print(f"=== {ds} | {mdl.upper()} === SKIPPED (no edge features)\n")
                 continue
             print(f"=== {ds} | {mdl.upper()} === ({epochs} epochs)")
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats()
             t0 = time.time()
             mean, std, fold_accs = run_cv(
                 ds,
@@ -196,11 +198,15 @@ def main() -> None:
                 device=device,
             )
             elapsed = time.time() - t0
-            results[ds][mdl] = {
+            entry: dict = {
                 "mean": round(mean * 100, 1),
                 "std": round(std * 100, 1),
                 "fold_accs": [round(a * 100, 2) for a in fold_accs],
+                "wall_clock_s": round(elapsed, 1),
             }
+            if device.type == "cuda":
+                entry["peak_gpu_mb"] = round(torch.cuda.max_memory_allocated() / 1e6, 1)
+            results[ds][mdl] = entry
             print(f"  → {mean * 100:.1f} ± {std * 100:.1f}%  ({elapsed:.0f}s)\n")
 
     print_table(results, args.models)

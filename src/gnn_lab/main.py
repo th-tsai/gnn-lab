@@ -19,7 +19,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="GNN graph classification on molecular datasets")
     p.add_argument("--config", metavar="FILE", help="YAML config (overrides CLI defaults)")
     p.add_argument("--dataset", default="MUTAG", help="TUDataset name")
-    p.add_argument("--model", default="gin", choices=["gin", "gine", "gcn", "sage", "gat"])
+    p.add_argument("--model", default="gin", choices=["gin", "gine", "gcn", "sage", "gat", "gat_paper"])
     p.add_argument("--hidden-channels", type=int, default=64)
     p.add_argument("--num-layers", type=int, default=5)
     p.add_argument("--dropout", type=float, default=0.5)
@@ -48,6 +48,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--save-dir", default=None, metavar="DIR", help="Save best checkpoint here")
     p.add_argument("--plot-dir", default=None, metavar="DIR", help="Save loss/accuracy curve PNG here")
     p.add_argument("--wandb", action="store_true", help="Enable Weights & Biases logging")
+    p.add_argument("--compile", action="store_true", help="torch.compile the model (first run ~30s slower, subsequent faster)")
+    p.add_argument("--num-workers", type=int, default=None, help="DataLoader workers (default: 0 on CPU, 4 on CUDA)")
     args = p.parse_args()
 
     if args.config:
@@ -120,8 +122,11 @@ def main() -> None:
     print(f"Device: {device}")
     print(f"Loading {args.dataset}...")
     dataset = load_dataset(args.dataset, root=args.data_root)
+    num_workers = args.num_workers if args.num_workers is not None else (4 if device.type == "cuda" else 0)
+    pin_memory = device.type == "cuda"
     train_loader, val_loader, test_loader = get_simple_loaders(
-        dataset, batch_size=args.batch_size, seed=args.seed
+        dataset, batch_size=args.batch_size, seed=args.seed,
+        num_workers=num_workers, pin_memory=pin_memory,
     )
     print(
         f"  Graphs: {len(dataset)}  |  "
@@ -130,7 +135,7 @@ def main() -> None:
     )
 
     edge_dim = dataset.num_edge_features if hasattr(dataset, "num_edge_features") else 0
-    if args.model == "gine" and edge_dim == 0:
+    if args.model in ("gine",) and edge_dim == 0:
         raise SystemExit(
             f"Error: GINE requires edge features but {args.dataset} has none. "
             "Use a dataset with edge features (e.g. MUTAG) or switch to --model gin."
@@ -149,7 +154,14 @@ def main() -> None:
     ).to(device)
     print(f"  Model: {args.model.upper()}  |  Params: {sum(p.numel() for p in model.parameters()):,}")
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    if args.compile:
+        model = torch.compile(model, mode="reduce-overhead")
+
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=args.lr,
+        fused=(device.type == "cuda"),
+    )
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=20, min_lr=1e-5
     )

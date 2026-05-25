@@ -291,12 +291,62 @@ class GAT(nn.Module):
         return self.lin2(h)
 
 
+class GAT_paper(nn.Module):
+    """GAT faithful to Veličković et al. 2018: hidden layers concat heads,
+    final layer averages them. Higher capacity than the simplified GAT
+    (which uses concat=False throughout)."""
+
+    def __init__(
+        self,
+        in_channels: int,
+        hidden_channels: int,
+        num_layers: int,
+        num_classes: int,
+        dropout: float = 0.5,
+        pooling: str = "mean",
+        heads: int = 4,
+        jk: str = "last",
+    ) -> None:
+        super().__init__()
+        self.convs = nn.ModuleList()
+        self.bns = nn.ModuleList()
+        for i in range(num_layers):
+            in_ch = in_channels if i == 0 else hidden_channels * heads
+            is_last = i == num_layers - 1
+            self.convs.append(
+                GATConv(in_ch, hidden_channels, heads=heads, concat=not is_last, dropout=dropout)
+            )
+            bn_dim = hidden_channels if is_last else hidden_channels * heads
+            self.bns.append(nn.BatchNorm1d(bn_dim))
+        self.pool = _POOLS[pooling]
+        self.jk = jk
+        if jk == "cat":
+            raise NotImplementedError("jk='cat' for GAT_paper not supported; use 'last' or 'max'")
+        self.lin1 = nn.Linear(hidden_channels, hidden_channels)
+        self.lin2 = nn.Linear(hidden_channels, num_classes)
+        self.dropout = dropout
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        edge_index: torch.Tensor,
+        batch: torch.Tensor,
+        edge_attr: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        for conv, bn in zip(self.convs, self.bns):
+            x = F.elu(bn(conv(x, edge_index)))
+        h = self.pool(x, batch)
+        h = F.relu(self.lin1(h))
+        return self.lin2(h)
+
+
 _REGISTRY: dict[str, type[nn.Module]] = {
     "gin": GIN,
     "gine": GINE,
     "gcn": GCN,
     "sage": GraphSAGE,
     "gat": GAT,
+    "gat_paper": GAT_paper,
 }
 
 _DEFAULT_POOLING: dict[str, str] = {
@@ -305,6 +355,7 @@ _DEFAULT_POOLING: dict[str, str] = {
     "gcn": "mean",
     "sage": "mean",
     "gat": "mean",
+    "gat_paper": "mean",
 }
 
 
@@ -344,9 +395,9 @@ def get_model(
         dropout=dropout,
         pooling=pooling,
     )
-    if name in ("gcn", "sage", "gat"):
+    if name in ("gcn", "sage", "gat", "gat_paper"):
         kwargs["jk"] = jk
-    if name == "gat":
+    if name in ("gat", "gat_paper"):
         kwargs["heads"] = heads
     if name == "gine":
         kwargs["edge_dim"] = edge_dim

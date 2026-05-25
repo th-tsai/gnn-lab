@@ -15,6 +15,7 @@ COMMANDS = {
     "wl":        "gnn_lab.wl_kernel",
     "explain":   "gnn_lab.explain",
     "hparam":    "gnn_lab.hparam_search",
+    "baseline":  "gnn_lab.baselines",
 }
 
 

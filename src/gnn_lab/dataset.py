@@ -24,6 +24,8 @@ def get_kfold_loaders(
     batch_size: int = 32,
     val_ratio: float = 0.1,
     seed: int = 42,
+    num_workers: int = 0,
+    pin_memory: bool = False,
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
     labels = np.array([int(d.y) for d in dataset])
     skf = StratifiedKFold(n_splits=k, shuffle=True, random_state=seed)
@@ -40,10 +42,24 @@ def get_kfold_loaders(
         random_state=seed,
     )
 
-    train_loader = DataLoader(dataset[train_idx.tolist()], batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(dataset[val_idx.tolist()], batch_size=batch_size)
-    test_loader = DataLoader(dataset[test_idx.tolist()], batch_size=batch_size)
+    train_loader = DataLoader(dataset[train_idx.tolist()], batch_size=batch_size, shuffle=True, num_workers=num_workers, pin_memory=pin_memory)
+    val_loader = DataLoader(dataset[val_idx.tolist()], batch_size=batch_size, num_workers=num_workers, pin_memory=pin_memory)
+    test_loader = DataLoader(dataset[test_idx.tolist()], batch_size=batch_size, num_workers=num_workers, pin_memory=pin_memory)
     return train_loader, val_loader, test_loader
+
+
+def load_ogb_graph_dataset(name: str, root: str = "data/ogb"):
+    """Load an OGB graph classification dataset (e.g. ogbg-molhiv).
+
+    Returns (dataset, split_dict) where split_dict has keys 'train', 'valid', 'test'
+    containing index arrays for the canonical OGB split.
+    """
+    try:
+        from ogb.graphproppred import PygGraphPropPredDataset
+    except ImportError as exc:
+        raise SystemExit("ogb not found — install with: uv add ogb") from exc
+    dataset = PygGraphPropPredDataset(name=name, root=root)
+    return dataset, dataset.get_idx_split()
 
 
 def get_simple_loaders(
@@ -52,6 +68,8 @@ def get_simple_loaders(
     val_ratio: float = 0.1,
     test_ratio: float = 0.1,
     seed: int = 42,
+    num_workers: int = 0,
+    pin_memory: bool = False,
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
     torch.manual_seed(seed)
     dataset = dataset[torch.randperm(len(dataset))]
@@ -59,7 +77,7 @@ def get_simple_loaders(
     n_test = max(1, int(n * test_ratio))
     n_val = max(1, int(n * val_ratio))
     n_train = n - n_val - n_test
-    train_loader = DataLoader(dataset[:n_train], batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(dataset[n_train : n_train + n_val], batch_size=batch_size)
-    test_loader = DataLoader(dataset[n_train + n_val :], batch_size=batch_size)
+    train_loader = DataLoader(dataset[:n_train], batch_size=batch_size, shuffle=True, num_workers=num_workers, pin_memory=pin_memory)
+    val_loader = DataLoader(dataset[n_train : n_train + n_val], batch_size=batch_size, num_workers=num_workers, pin_memory=pin_memory)
+    test_loader = DataLoader(dataset[n_train + n_val :], batch_size=batch_size, num_workers=num_workers, pin_memory=pin_memory)
     return train_loader, val_loader, test_loader
