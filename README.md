@@ -124,6 +124,46 @@ uv run main.py baseline --method edge-dot --dataset ogbl-collab
 
 > **IMDB-BINARY** has no node features; a one-hot degree encoding is applied automatically.
 
+#### MUTAG
+
+**Domain:** Chemical mutagenicity — predicting whether a nitroaromatic compound causes DNA mutations in bacteria (Ames test).
+**Nodes:** Heavy atoms (7 atom types: C, N, O, F, I, Cl, Br encoded as one-hot).
+**Edges:** Chemical bonds; 4-dimensional one-hot edge features encode bond type (single, double, triple, aromatic).
+**Task:** Binary classification — mutagenic vs. non-mutagenic. Edge features make MUTAG the canonical test case for GINE over GIN.
+**Why it's hard:** Only 188 graphs; high variance across 10-fold runs (GAT std ~8%). Mutagenicity correlates with specific substructures (NO₂ groups), so models that focus on the right local patterns win.
+
+#### PROTEINS
+
+**Domain:** Bioinformatics — enzyme function classification from protein secondary structure graphs.
+**Nodes:** Secondary structure elements (helices, sheets, turns); 3-dimensional continuous features represent biochemical properties.
+**Edges:** Spatial proximity between secondary structure elements (within 6Å).
+**Task:** Binary classification — enzyme vs. non-enzyme.
+**Why it's hard:** Continuous node features degrade WL hashing (near-unique labels per node). This is why WL-SVM beats GNNs here despite being simpler: the kernel compares structural patterns, not feature magnitudes. GNNs need more tuning to overcome this.
+
+#### IMDB-BINARY
+
+**Domain:** Social networks — actor collaboration networks extracted from IMDb.
+**Nodes:** Actors who appeared in a movie; no original features (degree-based one-hot applied automatically).
+**Edges:** Co-appearance in the same movie.
+**Task:** Binary classification — comedy vs. action film genre.
+**Why it's hard:** No node features, only structure. GCN's degree normalisation on these dense ego-networks (avg degree ~10) attenuates high-degree nodes excessively, which hurts performance. GIN's sum aggregation is theoretically better suited here.
+
+#### ENZYMES
+
+**Domain:** Bioinformatics — enzyme classification by Enzyme Commission (EC) number.
+**Nodes:** Same format as PROTEINS — secondary structure elements with 3-dim continuous features.
+**Edges:** Spatial proximity.
+**Task:** 6-class classification into EC top-level categories (oxidoreductases, transferases, hydrolases, lyases, isomerases, ligases).
+**Why it's hard:** 6 classes with only 600 graphs (100 per class). GIN and GAT collapse to the majority class at `lr=0.01` — a known failure mode documented in `DIAGNOSES.md`. Use `lr=1e-3` or run `uv run main.py hparam --dataset ENZYMES --model gin`.
+
+#### NCI1
+
+**Domain:** Chemoinformatics — anti-cancer activity screening of chemical compounds.
+**Nodes:** Atoms (37 atom types as one-hot node features, the largest feature space in this benchmark set).
+**Edges:** Chemical bonds (no edge features).
+**Task:** Binary classification — active vs. inactive against a specific cancer cell line.
+**Why it's hard:** Largest dataset here (4,110 graphs), but GAT collapses to predicting the majority class with near-zero standard deviation at `lr=0.01`. GIN with `lr=1e-3` is the most reliable model. The rich atom-type features (37 dims) make WL-SVM competitive because one-hot inputs map cleanly to WL initial labels.
+
 ### Node classification
 
 | Dataset | Nodes | Edges | Classes | Split type |
