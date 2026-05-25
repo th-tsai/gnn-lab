@@ -33,16 +33,12 @@ distinguishing graph structures.  Furthermore, GINs *achieve* this upper bound.
 
 The aggregation step in a GNN looks like:
 
-```
-h_v^(k) = COMBINE( h_v^(k-1),  AGGREGATE({ h_u^(k-1) : u ∈ N(v) }) )
-```
+$$h_v^{(k)} = \text{COMBINE}\!\left(h_v^{(k-1)},\; \text{AGGREGATE}\!\left(\{\!\{h_u^{(k-1)} : u \in \mathcal{N}(v)\}\!\}\right)\right)$$
 
 For maximum expressiveness, both functions must be **injective** on multisets.
 Xu et al. prove that the following is sufficient:
 
-```
-h_v^(k) = MLP( (1 + ε) · h_v^(k-1)  +  Σ_{u ∈ N(v)} h_u^(k-1) )
-```
+$$h_v^{(k)} = \text{MLP}\!\left((1 + \epsilon) \cdot h_v^{(k-1)} + \sum_{u \in \mathcal{N}(v)} h_u^{(k-1)}\right)$$
 
 - The **sum** aggregation (unlike mean or max) preserves multiset information
   exactly — it can distinguish {a, a, b} from {a, b, b}.
@@ -65,9 +61,7 @@ more tuning.  Try `hparam_search.py` in that case.
 
 **Kipf & Welling (2017)** use the following normalised aggregation:
 
-```
-h_v^(k) = σ( Σ_{u ∈ N(v) ∪ {v}}  (1 / √(d_v · d_u)) · W · h_u^(k-1) )
-```
+$$h_v^{(k)} = \sigma\!\left(\sum_{u \in \mathcal{N}(v) \cup \{v\}} \frac{1}{\sqrt{d_v \cdot d_u}}\, W h_u^{(k-1)}\right)$$
 
 The degree normalisation `1/√(d_v · d_u)` makes the aggregation a **weighted
 mean**, not a sum.  Weighted means cannot distinguish certain multisets (e.g. a
@@ -90,9 +84,7 @@ Despite this, GCN often performs comparably to GIN on real datasets because:
 embedding with an aggregated neighbourhood embedding, then apply a linear
 transform:
 
-```
-h_v^(k) = W · CONCAT( h_v^(k-1),  MEAN({ h_u^(k-1) : u ∈ N(v) }) )
-```
+$$h_v^{(k)} = W \cdot \text{CONCAT}\!\left(h_v^{(k-1)},\; \text{MEAN}\!\left(\{\!\{h_u^{(k-1)} : u \in \mathcal{N}(v)\}\!\}\right)\right)$$
 
 Using MEAN aggregation also makes GraphSAGE weaker than 1-WL for the same
 reason as GCN.  Other aggregators (max, LSTM) are possible but not implemented
@@ -107,10 +99,9 @@ here.
 GAT replaces the fixed normalisation in GCN with **learned attention
 coefficients**:
 
-```
-α_{uv} = softmax_u( LeakyReLU( a^T · [W h_v || W h_u] ) )
-h_v^(k) = σ( Σ_{u ∈ N(v) ∪ {v}} α_{uv} · W h_u )
-```
+$$\alpha_{uv} = \text{softmax}_u\!\left(\text{LeakyReLU}\!\left(\mathbf{a}^\top [W h_v \,\|\, W h_u]\right)\right)$$
+
+$$h_v^{(k)} = \sigma\!\left(\sum_{u \in \mathcal{N}(v) \cup \{v\}} \alpha_{uv} \cdot W h_u\right)$$
 
 The self-loop `∪ {v}` is included because PyG's `GATConv` uses `add_self_loops=True`
 by default, matching the original paper's formulation.
@@ -134,9 +125,7 @@ Use `explain.py` to visualise which edges receive high attention weight.
 
 Standard GIN ignores edge features.  **GINEConv** extends the aggregation:
 
-```
-h_v^(k) = MLP( (1 + ε) · h_v^(k-1)  +  Σ_{u ∈ N(v)} ReLU( h_u^(k-1) + W_e · e_{uv} ) )
-```
+$$h_v^{(k)} = \text{MLP}\!\left((1 + \epsilon) \cdot h_v^{(k-1)} + \sum_{u \in \mathcal{N}(v)} \text{ReLU}(h_u^{(k-1)} + W_e \cdot e_{uv})\right)$$
 
 The edge embedding `W_e · e_{uv}` is combined with the neighbour's node
 embedding **inside** the activation: `ReLU(h_u^(k-1) + W_e · e_{uv})`.  This
@@ -153,11 +142,11 @@ bond-type features (`edge_attr`) that GIN discards; GINE uses them.
 Standard message passing uses only the *last* layer's node representation.
 **Jumping Knowledge (JK)** aggregates representations from *all* layers:
 
-| Mode | Formula                                 | Notes                                  |
-| ---- | --------------------------------------- | -------------------------------------- |
-| last | `h = h^K`                               | Standard; only the deepest features.   |
-| cat  | `h = CONCAT(h^1, ..., h^K)`             | Wider head; captures multi-scale info. |
-| max  | `h = MAX(h^1, ..., h^K)` (element-wise) | Adaptive; head width unchanged.        |
+| Mode | Formula | Notes |
+| ---- | ------- | ----- |
+| last | $h = h^{(K)}$ | Standard; only the deepest features. |
+| cat  | $h = \text{CONCAT}(h^{(1)}, \ldots, h^{(K)})$ | Wider head; captures multi-scale info. |
+| max  | $h = \text{MAX}(h^{(1)}, \ldots, h^{(K)})$ (element-wise) | Adaptive; head width unchanged. |
 
 GIN always uses `cat` as in the original paper.  GCN/SAGE/GAT support all three
 via `--jk`.  Try `--jk cat` on PROTEINS to see whether multi-scale
