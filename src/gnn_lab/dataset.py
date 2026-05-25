@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from torch_geometric.datasets import TUDataset
 from torch_geometric.loader import DataLoader
 from torch_geometric.transforms import OneHotDegree
@@ -30,8 +30,15 @@ def get_kfold_loaders(
     splits = list(skf.split(np.arange(len(dataset)), labels))
     train_idx, test_idx = splits[fold]
 
-    n_val = max(1, int(len(train_idx) * val_ratio))
-    val_idx, train_idx = train_idx[:n_val], train_idx[n_val:]
+    # Stratified val split from train. (Previous code took the first
+    # val_ratio fraction of train_idx, which produced class-imbalanced
+    # val sets because StratifiedKFold returns class-ordered indices.)
+    train_idx, val_idx = train_test_split(
+        train_idx,
+        test_size=val_ratio,
+        stratify=labels[train_idx],
+        random_state=seed,
+    )
 
     train_loader = DataLoader(dataset[train_idx.tolist()], batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(dataset[val_idx.tolist()], batch_size=batch_size)

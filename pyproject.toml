@@ -1,7 +1,11 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
-name = "gnn-graph-classification"
-version = "0.1.0"
-description = "Graph classification with GIN, GCN, GraphSAGE, GAT on molecular and social-network datasets"
+name = "gnn-lab"
+version = "0.2.0"
+description = "Graph ML benchmarks: classification, node classification, and regression on standard datasets"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -42,8 +46,8 @@ exclude = ["notebooks/"]
 [tool.ruff.lint]
 select = ["E", "F", "I"]
 
-[tool.pytest.ini_options]
-pythonpath = ["."]
+[tool.hatch.build.targets.wheel]
+packages = ["src/gnn_lab"]
 
 [tool.mypy]
 python_version = "3.13"

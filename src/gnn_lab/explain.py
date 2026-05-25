@@ -8,14 +8,14 @@ PNG using networkx for layout.
 Usage::
 
     # First train and save a checkpoint
-    uv run python main.py --model gin --dataset MUTAG --save-dir checkpoints/
+    uv run main.py train --model gin --dataset MUTAG --save-dir checkpoints/
 
     # Then explain a graph (default: graph 0)
-    uv run python explain.py --checkpoint checkpoints/MUTAG_gin_best.pt \\
+    uv run main.py explain --checkpoint checkpoints/MUTAG_gin_best.pt \\
                               --dataset MUTAG --model gin
 
     # Explain graph index 5, save to a custom output dir
-    uv run python explain.py --checkpoint checkpoints/MUTAG_gin_best.pt \\
+    uv run main.py explain --checkpoint checkpoints/MUTAG_gin_best.pt \\
                               --dataset MUTAG --model gin --graph-idx 5 --out-dir explanations/
 """
 
@@ -33,8 +33,8 @@ import networkx as nx
 from torch_geometric.explain import Explainer, GNNExplainer
 from torch_geometric.utils import to_networkx
 
-from dataset import load_dataset
-from model import get_model
+from .dataset import load_dataset
+from .model import get_model
 
 
 def explain_graph(

@@ -285,7 +285,9 @@ class GAT(nn.Module):
             xs.append(x)
         h = _jk_aggregate(xs, self.jk, self.pool, batch)
         h = F.relu(self.lin1(h))
-        h = F.dropout(h, p=self.dropout, training=self.training)
+        # GAT: rely on attention dropout in GATConv (set via dropout=self.dropout
+        # in __init__). A second dropout layer here was empirically too aggressive
+        # at dropout=0.5 and contributed to high variance.
         return self.lin2(h)
 
 

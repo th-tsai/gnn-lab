@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from dataset import get_kfold_loaders, load_dataset
-from model import GIN, GINE, get_model
-from train import evaluate, evaluate_metrics, train_epoch
+from gnn_lab.dataset import get_kfold_loaders, load_dataset
+from gnn_lab.model import GIN, GINE, get_model
+from gnn_lab.train import evaluate, evaluate_metrics, train_epoch
 
 
 @pytest.fixture(scope="module")

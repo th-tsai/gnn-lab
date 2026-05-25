@@ -218,3 +218,8 @@ results_*.json
 
 # GitHub
 .github/
+
+# Build artifacts
+*.egg-info/
+build/
+dist/

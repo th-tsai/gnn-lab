@@ -11,9 +11,9 @@ import numpy as np
 import torch
 from torch_geometric.datasets import TUDataset
 
-from dataset import get_kfold_loaders, load_dataset
-from model import get_model
-from train import evaluate, train_epoch
+from .dataset import get_kfold_loaders, load_dataset
+from .model import get_model
+from .train import evaluate, train_epoch
 
 
 def run_fold(
@@ -57,17 +57,20 @@ def run_fold(
         optimizer, mode="min", factor=0.5, patience=20, min_lr=1e-5
     )
 
-    best_val_acc = best_test_acc = 0.0
+    best_val_acc = 0.0
+    best_state: dict | None = None
     for _ in range(epochs):
         train_epoch(model, train_loader, optimizer, device, grad_clip=grad_clip)
         val_loss, val_acc = evaluate(model, val_loader, device)
-        _, test_acc = evaluate(model, test_loader, device)
         scheduler.step(val_loss)
         if val_acc > best_val_acc:
             best_val_acc = val_acc
-            best_test_acc = test_acc
+            best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
 
-    return best_test_acc
+    if best_state is not None:
+        model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+    _, test_acc = evaluate(model, test_loader, device)
+    return test_acc
 
 
 def run_cv(
@@ -154,13 +157,18 @@ def main() -> None:
     p.add_argument("--pooling", default=None, choices=["sum", "mean", "max"])
     p.add_argument("--jk", default="last", choices=["last", "cat", "max"])
     p.add_argument("--grad-clip", type=float, default=1.0, metavar="NORM", help="Max gradient norm (0 = disabled)")
-    p.add_argument("--out", default="results.json")
+    p.add_argument("--out", default="result/results.json")
     args = p.parse_args()
 
     if args.device:
         device = torch.device(args.device)
     else:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    if device.type == "cuda":
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
     print(f"Device: {device}\n")
 
     results: dict = {}
@@ -192,8 +200,10 @@ def main() -> None:
             print(f"  → {mean * 100:.1f} ± {std * 100:.1f}%  ({elapsed:.0f}s)\n")
 
     print_table(results, args.models)
-    Path(args.out).write_text(json.dumps(results, indent=2))
-    print(f"\nSaved to {args.out}")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(results, indent=2))
+    print(f"\nSaved to {out}")
 
 
 if __name__ == "__main__":

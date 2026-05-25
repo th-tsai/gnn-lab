@@ -14,26 +14,42 @@ See THEORY.md §2 for the theoretical connection.
 
 Usage::
 
-    uv run python wl_kernel.py                         # MUTAG, h=5
-    uv run python wl_kernel.py --dataset PROTEINS --h 3
-    uv run python wl_kernel.py --datasets MUTAG PROTEINS IMDB-BINARY
+    uv run main.py wl                                    # MUTAG, h=5
+    uv run main.py wl --datasets MUTAG PROTEINS IMDB-BINARY
+    uv run main.py wl --datasets ENZYMES NCI1 --out result/wl_results.json
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 from sklearn.model_selection import StratifiedKFold
 from sklearn.svm import SVC
 
-from dataset import load_dataset
+from .dataset import load_dataset
 
 
 def _initial_labels(dataset) -> list[dict[int, str]]:
-    """Assign initial node labels from node features (or constant if none)."""
+    """Assign initial node labels by stringifying the raw feature vector.
+
+    Works well for discrete or one-hot features:
+      - MUTAG: 7-dim atom-type one-hot → 7 distinct labels.
+      - NCI1: 37-dim atom-type one-hot → 37 distinct labels.
+
+    Degrades on continuous features:
+      - PROTEINS: 3-dim mostly-continuous features → near-unique label per
+        node, which prevents WL hashing from compressing structure. The
+        h=5 result effectively reduces to "node features + 1-hop neighbour
+        identity", not true WL refinement.
+
+    For continuous features, consider discretizing first (argmax of
+    one-hot-like dims, or binning continuous dims).
+    """
     graph_labels = []
     for data in dataset:
         if data.x is not None:
@@ -53,7 +69,7 @@ def _build_adj(data) -> dict[int, list[int]]:
 
 
 def _hash(s: str) -> str:
-    return hashlib.md5(s.encode()).hexdigest()[:16]
+    return hashlib.md5(s.encode()).hexdigest()[:16]  # noqa: S324
 
 
 def wl_feature_vectors(dataset, h: int = 5) -> np.ndarray:
@@ -130,12 +146,25 @@ def main() -> None:
     p.add_argument("--h", type=int, default=5, help="WL iterations")
     p.add_argument("--folds", type=int, default=10)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--out", default="result/wl_results.json", help="Output JSON path")
     args = p.parse_args()
 
+    results: dict = {}
     for ds in args.datasets:
         print(f"\n=== {ds} | WL-SVM (h={args.h}) ===")
         mean, std = run_wl_cv(ds, h=args.h, k=args.folds, seed=args.seed)
         print(f"  → {mean * 100:.1f} ± {std * 100:.1f}%")
+        results[ds] = {"mean": round(mean * 100, 1), "std": round(std * 100, 1)}
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # Merge with existing file so repeated runs accumulate results
+    if out.exists():
+        existing = json.loads(out.read_text())
+        existing.update(results)
+        results = existing
+    out.write_text(json.dumps(results, indent=2))
+    print(f"\nSaved to {out}")
 
 
 if __name__ == "__main__":

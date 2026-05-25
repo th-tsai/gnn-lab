@@ -9,9 +9,9 @@ Install Optuna first::
 
 Usage::
 
-    uv run python hparam_search.py                          # GIN on MUTAG, 50 trials
-    uv run python hparam_search.py --model gcn --dataset PROTEINS --n-trials 100
-    uv run python hparam_search.py --folds 10 --epochs 100  # full CV, slower
+    uv run main.py hparam                          # GIN on MUTAG, 50 trials
+    uv run main.py hparam --model gcn --dataset PROTEINS --n-trials 100
+    uv run main.py hparam --folds 10 --epochs 100  # full CV, slower
 
 The best hyperparameters are printed at the end and saved to
 ``hparam_results_{dataset}_{model}.json``.
@@ -32,9 +32,9 @@ try:
 except ImportError as exc:
     raise SystemExit("optuna not found — install with: uv add optuna") from exc
 
-from dataset import get_kfold_loaders, load_dataset
-from model import get_model
-from train import evaluate, train_epoch
+from .dataset import get_kfold_loaders, load_dataset
+from .model import get_model
+from .train import evaluate, train_epoch
 
 
 def objective(

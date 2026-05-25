@@ -1,8 +1,6 @@
-# GNN Graph Classification
+# gnn-lab — Graph ML Benchmarks
 
-Graph-level classification on molecular and social-network datasets using five
-message-passing architectures — **GIN**, **GINE**, **GCN**, **GraphSAGE**, and
-**GAT** — evaluated with rigorous 10-fold cross-validation.
+Graph ML benchmarks across three task types — **graph classification**, node classification (Phase 8), and graph regression (Phase 9) — using five message-passing architectures: **GIN**, **GINE**, **GCN**, **GraphSAGE**, and **GAT**, evaluated with rigorous 10-fold cross-validation.
 
 ---
 
@@ -66,51 +64,51 @@ Train a single model with a simple 80/10/10 split:
 
 ```bash
 # GIN on MUTAG (default)
-uv run python main.py
+uv run main.py train
 
 # GAT on PROTEINS with JK-concatenation, save checkpoint and curves
-uv run python main.py --model gat --dataset PROTEINS --jk cat \
+uv run main.py train --model gat --dataset PROTEINS --jk cat \
     --save-dir checkpoints/ --plot-dir plots/
 
 # GINE on MUTAG (uses bond-type edge features)
-uv run python main.py --model gine --dataset MUTAG
+uv run main.py train --model gine --dataset MUTAG
 
 # GCN with early stopping and mixed precision
-uv run python main.py --model gcn --patience 20 --amp
+uv run main.py train --model gcn --patience 20 --amp
 
 # Load hyperparameters from a YAML config
-uv run python main.py --config configs/proteins.yaml
+uv run main.py train --config configs/proteins.yaml
 ```
 
 Run the full 10-fold benchmark:
 
 ```bash
-uv run python benchmark.py                                      # default datasets + models
-uv run python benchmark.py --datasets MUTAG --models gin gat   # subset
-uv run python benchmark.py --datasets MUTAG PROTEINS IMDB-BINARY ENZYMES NCI1 \
-    --models gin gine gcn sage gat --out results.json           # full run
+uv run main.py benchmark                                      # default datasets + models
+uv run main.py benchmark --datasets MUTAG --models gin gat   # subset
+uv run main.py benchmark --datasets MUTAG PROTEINS IMDB-BINARY ENZYMES NCI1 \
+    --models gin gine gcn sage gat                            # full run
 ```
 
 Compare against the WL graph kernel baseline:
 
 ```bash
-uv run python wl_kernel.py --datasets MUTAG PROTEINS IMDB-BINARY
+uv run main.py wl --datasets MUTAG PROTEINS IMDB-BINARY
 ```
 
 Run hyperparameter search with Optuna:
 
 ```bash
 uv add optuna   # install once
-uv run python hparam_search.py --model gin --dataset MUTAG --n-trials 50
+uv run main.py hparam --model gin --dataset MUTAG --n-trials 50
 ```
 
 Explain a prediction with GNNExplainer:
 
 ```bash
 # First save a checkpoint
-uv run python main.py --model gin --dataset MUTAG --save-dir checkpoints/
+uv run main.py train --model gin --dataset MUTAG --save-dir checkpoints/
 # Then explain graph 0
-uv run python explain.py --checkpoint checkpoints/MUTAG_gin_best.pt \
+uv run main.py explain --checkpoint checkpoints/MUTAG_gin_best.pt \
     --dataset MUTAG --model gin --graph-idx 0 --out-dir explanations/
 ```
 
@@ -125,7 +123,7 @@ Log to Weights & Biases:
 ```bash
 uv add wandb
 wandb login
-uv run python main.py --dataset PROTEINS --model gin --wandb
+uv run main.py train --dataset PROTEINS --model gin --wandb
 ```
 
 ---
@@ -175,7 +173,7 @@ All models share the same two-layer MLP classifier head. They differ in their gr
 | GAT (h=4) | ~75 K      |
 
 Counts scale with `in_channels` (varies per dataset) and `hidden_channels²`. Run
-`uv run python main.py` to see the exact count for any configuration.
+`uv run main.py train` to see the exact count for any configuration.
 
 ### GIN — Graph Isomorphism Network
 Based on [Xu et al., 2019](https://arxiv.org/abs/1810.00826). Uses a learnable
@@ -221,7 +219,7 @@ attention. Supports `--jk`.
 
 ## CLI Reference
 
-### `main.py`
+### `train` subcommand (`uv run main.py train`)
 
 | Flag                | Default | Description                                               |
 | ------------------- | ------- | --------------------------------------------------------- |
@@ -246,9 +244,9 @@ attention. Supports `--jk`.
 | `--config`          | —       | Path to YAML config file                                  |
 | `--wandb`           | off     | Enable Weights & Biases logging (`uv add wandb` first)    |
 
-### `benchmark.py`
+### `benchmark` subcommand (`uv run main.py benchmark`)
 
-Same hyperparameter flags as `main.py`, plus:
+Same hyperparameter flags as `train`, plus:
 
 | Flag          | Default                      | Description                                                                               |
 | ------------- | ---------------------------- | ----------------------------------------------------------------------------------------- |
@@ -258,7 +256,7 @@ Same hyperparameter flags as `main.py`, plus:
 | `--folds`     | `10`                         | CV folds                                                                                  |
 | `--dropout`   | `0.5`                        | Dropout rate in the classifier head                                                       |
 | `--grad-clip` | `1.0`                        | Max gradient norm for clipping (0 = disabled)                                             |
-| `--out`       | `results.json`               | Output JSON path                                                                          |
+| `--out`       | `results/results.json`       | Output JSON path                                                                          |
 
 ### YAML configs
 
@@ -276,7 +274,7 @@ epochs: 100
 ```
 
 ```bash
-uv run python main.py --config configs/mutag.yaml --epochs 200   # override epochs
+uv run main.py train --config configs/mutag.yaml --epochs 200   # override epochs
 ```
 
 Pre-made configs: `configs/mutag.yaml`, `proteins.yaml`, `imdb.yaml`, `enzymes.yaml`, `nci1.yaml`.
@@ -329,31 +327,36 @@ GAT on MUTAG: 75.0 ± 8.8%. The ±8.8% means results swing wildly across folds �
 ## Project Structure
 
 ```
-gnn-graph-classification/
-├── model.py            # GIN, GINE, GCN, GraphSAGE, GAT + get_model() factory
-├── dataset.py          # TUDataset loading, k-fold and simple splits
-├── train.py            # train_epoch(), evaluate(), evaluate_metrics()
-├── main.py             # Single-run CLI (early stopping, AMP, plots, F1)
-├── benchmark.py        # 10-fold CV benchmark across datasets × models
-├── wl_kernel.py        # WL subtree kernel + SVM baseline
-├── hparam_search.py    # Optuna hyperparameter search
-├── explain.py          # GNNExplainer attribution visualiser
-├── THEORY.md           # Theory doc: WL test, expressiveness hierarchy
-├── results.json        # Benchmark results (all models × all 5 datasets)
-├── configs/            # YAML hyperparameter configs
+gnn-lab/
+├── src/
+│   └── gnn_lab/
+│       ├── __init__.py
+│       ├── cli.py              # Subcommand dispatcher (train/benchmark/wl/explain/hparam)
+│       ├── model.py            # GIN, GINE, GCN, GraphSAGE, GAT + get_model() factory
+│       ├── dataset.py          # TUDataset loading, k-fold and simple splits
+│       ├── train.py            # train_epoch(), evaluate(), evaluate_metrics()
+│       ├── main.py             # train subcommand (early stopping, AMP, plots, F1)
+│       ├── benchmark.py        # benchmark subcommand (10-fold CV across datasets × models)
+│       ├── wl_kernel.py        # wl subcommand (WL subtree kernel + SVM baseline)
+│       ├── hparam_search.py    # hparam subcommand (Optuna hyperparameter search)
+│       └── explain.py          # explain subcommand (GNNExplainer attribution)
+├── main.py                     # 3-line entry-point wrapper
+├── THEORY.md                   # Theory doc: WL test, expressiveness hierarchy
+├── result/
+│   └── results.json            # GNN benchmark results (all models × all 5 datasets)
+├── configs/                    # YAML hyperparameter configs
 │   ├── mutag.yaml
 │   ├── proteins.yaml
 │   ├── imdb.yaml
 │   ├── enzymes.yaml
 │   └── nci1.yaml
 ├── notebooks/
-│   └── explore.ipynb   # Dataset stats, graph visualisation, training curves
-├── tests/
-│   └── test_smoke.py   # Forward pass, k-fold partition, one training epoch
-└── .github/
-    └── workflows/
-        └── ci.yml      # Lint (ruff) + format check + type check + pytest
+│   └── explore.ipynb           # Dataset stats, graph visualisation, training curves
+└── tests/
+    └── test_smoke.py           # Forward pass, k-fold partition, one training epoch
 ```
+
+Linting runs locally via `ruff check src/ tests/`. No CI workflow is included.
 
 ---
 
