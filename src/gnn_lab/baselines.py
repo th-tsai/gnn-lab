@@ -1,13 +1,26 @@
-"""Classical and non-DL graph classification baselines.
+"""Classical and non-DL baselines for graph, node, and edge tasks.
 
-Usage via CLI::
-
+Graph classification
+--------------------
     uv run main.py baseline --method feature-mlp --dataset MUTAG
     uv run main.py baseline --method graph-stats-rf --dataset PROTEINS
-    uv run main.py baseline --method wl-svm --dataset MUTAG
-    uv run main.py baseline --method graph2vec --dataset MUTAG  # requires karateclub
-"""
+    uv run main.py baseline --method graph2vec --dataset MUTAG
 
+Node classification
+-------------------
+    uv run main.py baseline --method node-mlp --dataset Cora
+    uv run main.py baseline --method label-prop --dataset Cora
+
+Graph regression
+----------------
+    uv run main.py baseline --method reg-mean --dataset zinc
+    uv run main.py baseline --method reg-feature-mlp --dataset zinc
+
+Edge regression
+---------------
+    uv run main.py baseline --method edge-mean --dataset ogbl-collab
+    uv run main.py baseline --method edge-dot --dataset ogbl-collab
+"""
 from __future__ import annotations
 
 import argparse
@@ -15,11 +28,16 @@ import argparse
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import StratifiedKFold
-from sklearn.neural_network import MLPClassifier
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.svm import SVC
 from torch_geometric.utils import to_networkx
 
 from .dataset import load_dataset
+
+
+# ---------------------------------------------------------------------------
+# Graph classification baselines
+# ---------------------------------------------------------------------------
 
 
 def feature_mlp_cv(
@@ -29,7 +47,7 @@ def feature_mlp_cv(
     seed: int = 42,
 ) -> tuple[float, float, list[float]]:
     """Features-only baseline: mean-pool node features per graph, then MLP."""
-    hparams = hparams or {"hidden": (128,), "lr": 1e-3, "dropout": 0.1, "max_iter": 300}
+    hparams = hparams or {"hidden": (128,), "lr": 1e-3, "max_iter": 300}
     dataset = load_dataset(dataset_name)
     X = np.array([
         d.x.float().numpy().mean(axis=0) if d.x is not None else np.zeros(1)
@@ -40,7 +58,6 @@ def feature_mlp_cv(
     clf = MLPClassifier(
         hidden_layer_sizes=hparams.get("hidden", (128,)),
         learning_rate_init=hparams.get("lr", 1e-3),
-        dropout=hparams.get("dropout", 0.1) if hasattr(MLPClassifier, "dropout") else 0,
         max_iter=hparams.get("max_iter", 300),
         random_state=seed,
     )
@@ -109,13 +126,10 @@ def graph2vec_cv(
     hparams: dict | None = None,
     seed: int = 42,
 ) -> tuple[float, float, list[float]]:
-    """Graph2Vec (Narayanan et al. 2017): learn unsupervised whole-graph
-    embeddings from rooted subgraph patterns (WL subtrees), then fit SVC.
+    """Graph2Vec (Narayanan et al. 2017): unsupervised whole-graph embeddings + SVC.
 
-    Sits in the 'structure-only' column of the baseline matrix, alongside
-    WL-SVM — but uses learned embeddings instead of an explicit kernel.
-    Typically weaker than WL-SVM on TU datasets because it ignores
-    continuous node features (uses only degree/node-label as initial labels).
+    Sits in the 'structure-only' column of the baseline matrix.  Typically
+    weaker than WL-SVM on TU datasets.  Requires: ``uv add karateclub``.
     """
     try:
         from karateclub import Graph2Vec
@@ -145,31 +159,254 @@ def graph2vec_cv(
     return float(np.mean(accs)), float(np.std(accs)), accs
 
 
-_METHODS = {
+# ---------------------------------------------------------------------------
+# Node classification baselines
+# ---------------------------------------------------------------------------
+
+
+def node_mlp_baseline(
+    dataset_name: str,
+    source: str = "planetoid",
+    seed: int = 42,
+) -> dict:
+    """Features-only MLP on node features (ignores graph structure).
+
+    Isolates the contribution of node features.  If this matches GNN accuracy,
+    the graph structure is not contributing meaningful signal.
+    """
+    from sklearn.neural_network import MLPClassifier as MLP
+    from .dataset import load_planetoid
+    if source != "planetoid":
+        raise NotImplementedError("node-mlp baseline currently supports Planetoid only")
+    dataset = load_planetoid(dataset_name)
+    data = dataset[0]
+    X = data.x.float().numpy()
+    y = data.y.numpy()
+    train_mask = data.train_mask.numpy()
+    val_mask = data.val_mask.numpy()
+    test_mask = data.test_mask.numpy()
+
+    clf = MLP(hidden_layer_sizes=(128, 64), max_iter=500, random_state=seed)
+    clf.fit(X[train_mask], y[train_mask])
+    val_acc = float(clf.score(X[val_mask], y[val_mask]))
+    test_acc = float(clf.score(X[test_mask], y[test_mask]))
+    return {"val_acc": val_acc, "test_acc": test_acc}
+
+
+def label_propagation_baseline(
+    dataset_name: str,
+    source: str = "planetoid",
+    alpha: float = 0.85,
+    max_iter: int = 30,
+    seed: int = 42,
+) -> dict:
+    """Label Propagation on the graph (structure-only via semi-supervised spreading).
+
+    Uses sklearn's LabelSpreading which applies graph-based label propagation.
+    Only uses graph structure (via adjacency) and training labels.
+    """
+    from scipy.sparse import csr_matrix
+    from sklearn.semi_supervised import LabelSpreading
+    from .dataset import load_planetoid
+    if source != "planetoid":
+        raise NotImplementedError("label-prop baseline currently supports Planetoid only")
+    dataset = load_planetoid(dataset_name)
+    data = dataset[0]
+    X = data.x.float().numpy()
+    y = data.y.numpy()
+    train_mask = data.train_mask.numpy()
+    val_mask = data.val_mask.numpy()
+    test_mask = data.test_mask.numpy()
+
+    # Build adjacency as affinity matrix for LabelSpreading
+    src = data.edge_index[0].numpy()
+    dst = data.edge_index[1].numpy()
+    n = data.num_nodes
+    aff = csr_matrix((np.ones(len(src)), (src, dst)), shape=(n, n))
+
+    y_partial = np.full(n, -1)
+    y_partial[train_mask] = y[train_mask]
+
+    clf = LabelSpreading(kernel="precomputed", alpha=alpha, max_iter=max_iter)
+    clf.fit(aff.toarray(), y_partial)
+    pred = clf.predict(aff.toarray())
+
+    val_acc = float((pred[val_mask] == y[val_mask]).mean())
+    test_acc = float((pred[test_mask] == y[test_mask]).mean())
+    return {"val_acc": val_acc, "test_acc": test_acc}
+
+
+# ---------------------------------------------------------------------------
+# Graph regression baselines
+# ---------------------------------------------------------------------------
+
+
+def reg_mean_baseline(dataset_name: str, seed: int = 42) -> dict:
+    """Predict the training-set mean for every test example.
+
+    This is the floor for regression.  A GNN that barely beats this hasn't
+    learned any non-trivial relationship.
+    """
+    from .dataset import load_zinc
+    if dataset_name.lower() != "zinc":
+        raise NotImplementedError("reg-mean baseline currently supports ZINC only")
+    import torch.nn.functional as F
+    import torch
+    train_d, val_d, test_d = load_zinc()
+    train_ys = torch.cat([d.y for d in train_d]).float()
+    mean_pred = train_ys.mean().item()
+    val_ys = torch.cat([d.y for d in val_d]).float()
+    test_ys = torch.cat([d.y for d in test_d]).float()
+    val_mae = float(torch.abs(val_ys - mean_pred).mean())
+    test_mae = float(torch.abs(test_ys - mean_pred).mean())
+    return {"train_mean": mean_pred, "val_mae": val_mae, "test_mae": test_mae}
+
+
+def reg_feature_mlp(dataset_name: str, seed: int = 42) -> dict:
+    """Features-only MLP regression on mean-pooled node features."""
+    from .dataset import load_zinc
+    if dataset_name.lower() != "zinc":
+        raise NotImplementedError("reg-feature-mlp baseline currently supports ZINC only")
+    train_d, val_d, test_d = load_zinc()
+
+    def _to_X_y(split):
+        X = np.array([
+            d.x.float().numpy().mean(axis=0) if d.x is not None else np.zeros(1)
+            for d in split
+        ])
+        y = np.array([float(d.y) for d in split])
+        return X, y
+
+    X_train, y_train = _to_X_y(train_d)
+    X_val, y_val = _to_X_y(val_d)
+    X_test, y_test = _to_X_y(test_d)
+
+    clf = MLPRegressor(hidden_layer_sizes=(128, 64), max_iter=500, random_state=seed)
+    clf.fit(X_train, y_train)
+    val_mae = float(np.abs(clf.predict(X_val) - y_val).mean())
+    test_mae = float(np.abs(clf.predict(X_test) - y_test).mean())
+    return {"val_mae": val_mae, "test_mae": test_mae}
+
+
+# ---------------------------------------------------------------------------
+# Edge regression baselines
+# ---------------------------------------------------------------------------
+
+
+def edge_mean_baseline(dataset_name: str = "ogbl-collab") -> dict:
+    """Predict the training edge-weight mean for every test edge."""
+    from .dataset import load_ogbl_collab
+    if dataset_name != "ogbl-collab":
+        raise NotImplementedError("edge-mean baseline currently supports ogbl-collab only")
+    import torch
+    dataset, edge_split = load_ogbl_collab()
+    train_w = edge_split["train"]["weight"].float()
+    val_w = edge_split["valid"]["weight"].float()
+    test_w = edge_split["test"]["weight"].float()
+    mean_pred = train_w.mean().item()
+    val_mae = float(torch.abs(val_w - mean_pred).mean())
+    test_mae = float(torch.abs(test_w - mean_pred).mean())
+    return {"train_mean": mean_pred, "val_mae": val_mae, "test_mae": test_mae}
+
+
+def edge_dot_baseline(dataset_name: str = "ogbl-collab", seed: int = 42) -> dict:
+    """Random node embedding dot-product baseline (untrained).
+
+    Generates random node embeddings and uses dot products as edge scores.
+    This is the untrained version of the GNN edge regression model.
+    """
+    import torch
+    from .dataset import load_ogbl_collab
+    if dataset_name != "ogbl-collab":
+        raise NotImplementedError("edge-dot baseline currently supports ogbl-collab only")
+    torch.manual_seed(seed)
+    dataset, edge_split = load_ogbl_collab()
+    data = dataset[0]
+    dim = 64
+    emb = torch.randn(data.num_nodes, dim)
+
+    def _score(edges):
+        src, dst = edges["edge"][:, 0], edges["edge"][:, 1]
+        return (emb[src] * emb[dst]).sum(dim=-1)
+
+    def _mae(edges):
+        preds = _score(edges)
+        w = edges["weight"].float()
+        return float(torch.abs(preds - w).mean())
+
+    return {
+        "val_mae": _mae(edge_split["valid"]),
+        "test_mae": _mae(edge_split["test"]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+_GRAPH_METHODS = {
     "feature-mlp": feature_mlp_cv,
     "graph-stats-rf": graph_stats_rf_cv,
     "graph2vec": graph2vec_cv,
 }
 
+_NODE_METHODS = {
+    "node-mlp": node_mlp_baseline,
+    "label-prop": label_propagation_baseline,
+}
+
+_REG_METHODS = {
+    "reg-mean": reg_mean_baseline,
+    "reg-feature-mlp": reg_feature_mlp,
+}
+
+_EDGE_METHODS = {
+    "edge-mean": edge_mean_baseline,
+    "edge-dot": edge_dot_baseline,
+}
+
+_ALL_METHODS = {**_GRAPH_METHODS, **_NODE_METHODS, **_REG_METHODS, **_EDGE_METHODS}
+
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Classical graph classification baselines")
-    p.add_argument("--method", required=True, choices=list(_METHODS), help="Baseline method")
+    p = argparse.ArgumentParser(description="Classical baselines for graph/node/regression/edge tasks")
+    p.add_argument("--method", required=True, choices=list(_ALL_METHODS), help="Baseline method")
     p.add_argument("--dataset", default="MUTAG")
+    p.add_argument("--source", default="planetoid", choices=["planetoid", "ogbn"],
+                   help="Dataset source (node classification only)")
     p.add_argument("--folds", type=int, default=10)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--no-features", action="store_true", help="Disable node features (graph-stats-rf only)")
     args = p.parse_args()
 
-    fn = _METHODS[args.method]
-    kwargs: dict = {"dataset_name": args.dataset, "k": args.folds, "seed": args.seed}
-    if args.method == "graph-stats-rf":
-        kwargs["include_features"] = not args.no_features
-
     print(f"=== {args.dataset} | {args.method} ===")
-    mean, std, fold_accs = fn(**kwargs)
-    print(f"  → {mean * 100:.1f} ± {std * 100:.1f}%")
-    print(f"  Fold accs: {[f'{a * 100:.1f}' for a in fold_accs]}")
+
+    if args.method in _GRAPH_METHODS:
+        fn = _GRAPH_METHODS[args.method]
+        kwargs: dict = {"dataset_name": args.dataset, "k": args.folds, "seed": args.seed}
+        if args.method == "graph-stats-rf":
+            kwargs["include_features"] = not args.no_features
+        mean, std, fold_accs = fn(**kwargs)
+        print(f"  → {mean * 100:.1f} ± {std * 100:.1f}%")
+        print(f"  Fold accs: {[f'{a * 100:.1f}' for a in fold_accs]}")
+
+    elif args.method in _NODE_METHODS:
+        fn = _NODE_METHODS[args.method]
+        result = fn(dataset_name=args.dataset, source=args.source, seed=args.seed)
+        print(f"  Val Acc:  {result['val_acc'] * 100:.1f}%")
+        print(f"  Test Acc: {result['test_acc'] * 100:.1f}%")
+
+    elif args.method in _REG_METHODS:
+        fn = _REG_METHODS[args.method]
+        result = fn(dataset_name=args.dataset, seed=args.seed)
+        print(f"  Val MAE:  {result['val_mae']:.4f}")
+        print(f"  Test MAE: {result['test_mae']:.4f}")
+
+    else:  # edge methods
+        fn = _EDGE_METHODS[args.method]
+        result = fn(dataset_name=args.dataset)
+        print(f"  Val MAE:  {result['val_mae']:.4f}")
+        print(f"  Test MAE: {result['test_mae']:.4f}")
 
 
 if __name__ == "__main__":

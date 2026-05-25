@@ -10,12 +10,15 @@ import importlib
 import sys
 
 COMMANDS = {
-    "train":     "gnn_lab.main",
-    "benchmark": "gnn_lab.benchmark",
-    "wl":        "gnn_lab.wl_kernel",
-    "explain":   "gnn_lab.explain",
-    "hparam":    "gnn_lab.hparam_search",
-    "baseline":  "gnn_lab.baselines",
+    "train":          "gnn_lab.tasks.graph_cls",
+    "train-node":     "gnn_lab.tasks.node_cls",
+    "train-reg":      "gnn_lab.tasks.regression",
+    "train-edge-reg": "gnn_lab.tasks.edge_reg",
+    "benchmark":      "gnn_lab.benchmark",
+    "wl":             "gnn_lab.wl_kernel",
+    "explain":        "gnn_lab.explain",
+    "hparam":         "gnn_lab.hparam_search",
+    "baseline":       "gnn_lab.baselines",
 }
 
 
