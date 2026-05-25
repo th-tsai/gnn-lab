@@ -209,9 +209,11 @@ __marimo__/
 # Downloaded datasets
 data/
 
-# Model checkpoints and benchmark output
+# Model checkpoints and benchmark output (live run outputs — not archived results)
 checkpoints/
-results_*.json
+result/results.json
+result/wl_results.json
+result/results_v2.json
 
 # Claude
 .claude/

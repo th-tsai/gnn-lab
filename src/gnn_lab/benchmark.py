@@ -85,7 +85,7 @@ def run_cv(
     jk: str = "last",
     grad_clip: float = 1.0,
     device: torch.device | None = None,
-) -> tuple[float, float]:
+) -> tuple[float, float, list[float]]:
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dataset = load_dataset(dataset_name)
@@ -107,7 +107,7 @@ def run_cv(
         )
         accs.append(acc)
         print(f"    fold {fold + 1:2d}/{k}  acc={acc:.3f}")
-    return float(np.mean(accs)), float(np.std(accs))
+    return float(np.mean(accs)), float(np.std(accs)), accs
 
 
 _DATASET_EPOCHS: dict[str, int] = {
@@ -182,7 +182,7 @@ def main() -> None:
                 continue
             print(f"=== {ds} | {mdl.upper()} === ({epochs} epochs)")
             t0 = time.time()
-            mean, std = run_cv(
+            mean, std, fold_accs = run_cv(
                 ds,
                 mdl,
                 k=args.folds,
@@ -196,7 +196,11 @@ def main() -> None:
                 device=device,
             )
             elapsed = time.time() - t0
-            results[ds][mdl] = {"mean": round(mean * 100, 1), "std": round(std * 100, 1)}
+            results[ds][mdl] = {
+                "mean": round(mean * 100, 1),
+                "std": round(std * 100, 1),
+                "fold_accs": [round(a * 100, 2) for a in fold_accs],
+            }
             print(f"  → {mean * 100:.1f} ± {std * 100:.1f}%  ({elapsed:.0f}s)\n")
 
     print_table(results, args.models)
