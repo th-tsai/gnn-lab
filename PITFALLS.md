@@ -113,3 +113,17 @@ Common failure modes with detection signatures, root causes, and fixes.
 **Cause:** `StratifiedKFold.split()` returns indices sorted by class label within each fold's training set, not randomly. The first `n` indices will disproportionately represent class 0.
 
 **Fix:** Always use `train_test_split(..., stratify=labels[train_idx])` to carve out the val set after StratifiedKFold splits. Never slice `[:n]` from kfold train indices.
+
+---
+
+## 10. Random negatives give inflated link prediction metrics
+
+**Symptom:** Hits@K or AUC-ROC appears competitive, but performance collapses to near-random when evaluated against hard negatives.
+
+**Detection signature:** A simple heuristic (Common Neighbours, Adamic-Adar) achieves Hits@K > 50% when tested against random negatives, but < 10% against OGB-style hard negatives on the same dataset.
+
+**Cause:** Random negative edges are almost always "easy" negatives — node pairs that are not merely unconnected but are in entirely different graph components or are distant in embedding space. A model that embeds nearby nodes similarly will trivially separate these easy negatives from true positives. This inflates Hits@K without the model having learned anything useful.
+
+**Fix:** Always evaluate with OGB-canonical hard negatives when they are available (ogbl-collab, ogbl-ddi include pre-sampled negatives in the split). For datasets without canonical negatives, use type-constrained or in-degree-proportional negative sampling, not uniform random. Never report results from random-negative evaluation as comparable to OGB leaderboard results.
+
+**First encountered:** Phase 11 link prediction implementation. The code uses OGB negatives for val/test evaluation; training-time random negatives are acceptable (they act as data augmentation) but eval metrics must use hard negatives.

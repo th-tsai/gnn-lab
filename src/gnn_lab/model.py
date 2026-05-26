@@ -17,13 +17,12 @@ from torch_geometric.nn import (
 _POOLS = {"sum": global_add_pool, "mean": global_mean_pool, "max": global_max_pool}
 
 
-def _mlp(in_ch: int, out_ch: int) -> nn.Sequential:
-    return nn.Sequential(
-        nn.Linear(in_ch, out_ch),
-        nn.BatchNorm1d(out_ch),
-        nn.ReLU(),
-        nn.Linear(out_ch, out_ch),
-    )
+def _mlp(in_ch: int, out_ch: int, use_bn: bool = True) -> nn.Sequential:
+    layers: list[nn.Module] = [nn.Linear(in_ch, out_ch)]
+    if use_bn:
+        layers.append(nn.BatchNorm1d(out_ch))
+    layers += [nn.ReLU(), nn.Linear(out_ch, out_ch)]
+    return nn.Sequential(*layers)
 
 
 def _jk_aggregate(
@@ -72,12 +71,13 @@ class GIN(nn.Module):
         dropout: float = 0.5,
         pooling: str = "sum",
         output_level: str = "graph",
+        use_bn: bool = True,
     ) -> None:
         super().__init__()
         self.convs = nn.ModuleList()
         for i in range(num_layers):
             in_ch = in_channels if i == 0 else hidden_channels
-            self.convs.append(GINConv(_mlp(in_ch, hidden_channels), train_eps=True))
+            self.convs.append(GINConv(_mlp(in_ch, hidden_channels, use_bn=use_bn), train_eps=True))
         self.pool = _POOLS[pooling]
         self.lin1 = nn.Linear(hidden_channels * num_layers, hidden_channels)
         self.lin2 = nn.Linear(hidden_channels, num_classes)
@@ -128,12 +128,13 @@ class GINE(nn.Module):
         dropout: float = 0.5,
         pooling: str = "sum",
         output_level: str = "graph",
+        use_bn: bool = True,
     ) -> None:
         super().__init__()
         self.convs = nn.ModuleList()
         for i in range(num_layers):
             in_ch = in_channels if i == 0 else hidden_channels
-            self.convs.append(GINEConv(_mlp(in_ch, hidden_channels), train_eps=True, edge_dim=edge_dim))
+            self.convs.append(GINEConv(_mlp(in_ch, hidden_channels, use_bn=use_bn), train_eps=True, edge_dim=edge_dim))
         self.pool = _POOLS[pooling]
         self.lin1 = nn.Linear(hidden_channels * num_layers, hidden_channels)
         self.lin2 = nn.Linear(hidden_channels, num_classes)
@@ -450,6 +451,7 @@ def get_model(
     heads: int = 4,
     edge_dim: int = 0,
     output_level: str = "graph",
+    use_bn: bool = True,
 ) -> nn.Module:
     """Instantiate a model by name.
 
@@ -483,5 +485,7 @@ def get_model(
         kwargs["heads"] = heads
     if name == "gine":
         kwargs["edge_dim"] = edge_dim
+    if name in ("gin", "gine"):
+        kwargs["use_bn"] = use_bn
 
     return _REGISTRY[name](**kwargs)

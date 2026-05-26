@@ -11,6 +11,8 @@ import numpy as np
 import torch
 from torch_geometric.datasets import TUDataset
 
+from torch_geometric.loader import DataLoader
+
 from .dataset import get_kfold_loaders, load_dataset
 from .model import get_model
 from .train import evaluate, train_epoch
@@ -32,6 +34,7 @@ def run_fold(
     pooling: str | None = None,
     jk: str = "last",
     grad_clip: float = 1.0,
+    scheduler_type: str = "plateau",
     device: torch.device,
 ) -> float:
     torch.manual_seed(seed + fold)
@@ -53,22 +56,99 @@ def run_fold(
     ).to(device)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, fused=(device.type == "cuda"))
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="min", factor=0.5, patience=20, min_lr=1e-5
-    )
+    if scheduler_type == "steplr":
+        scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=50, gamma=0.5)
+    else:  # "plateau"
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=20, min_lr=1e-5
+        )
 
     best_val_acc = 0.0
     best_state: dict | None = None
     for _ in range(epochs):
         train_epoch(model, train_loader, optimizer, device, grad_clip=grad_clip)
         val_loss, val_acc = evaluate(model, val_loader, device)
-        scheduler.step(val_loss)
+        if scheduler_type == "steplr":
+            scheduler.step()
+        else:
+            scheduler.step(val_loss)
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
 
     if best_state is not None:
         model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+    _, test_acc = evaluate(model, test_loader, device)
+    return test_acc
+
+
+def run_canonical_single(
+    dataset_name: str,
+    model_name: str,
+    *,
+    hidden: int = 64,
+    layers: int = 5,
+    dropout: float = 0.5,
+    lr: float = 0.01,
+    epochs: int = 100,
+    batch_size: int = 32,
+    seed: int = 42,
+    pooling: str | None = None,
+    jk: str = "last",
+    grad_clip: float = 1.0,
+    scheduler_type: str = "plateau",
+    device: torch.device,
+) -> float:
+    """Train/eval with an OGB canonical split (single run, not k-fold)."""
+    from .dataset import load_ogb_graph_dataset
+
+    torch.manual_seed(seed)
+    dataset, split_dict = load_ogb_graph_dataset(dataset_name)
+    train_idx = split_dict["train"].tolist()
+    val_idx = split_dict["valid"].tolist()
+    test_idx = split_dict["test"].tolist()
+
+    train_loader = DataLoader(dataset[train_idx], batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(dataset[val_idx], batch_size=batch_size)
+    test_loader = DataLoader(dataset[test_idx], batch_size=batch_size)
+
+    num_classes = getattr(dataset, "num_classes", None) or int(getattr(dataset, "num_tasks", 2))
+    edge_dim = getattr(dataset, "num_edge_features", 0) or 0
+    model = get_model(
+        model_name,
+        in_channels=dataset.num_node_features,
+        hidden_channels=hidden,
+        num_layers=layers,
+        num_classes=num_classes,
+        dropout=dropout,
+        pooling=pooling,
+        jk=jk,
+        edge_dim=edge_dim,
+    ).to(device)
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, fused=(device.type == "cuda"))
+    if scheduler_type == "steplr":
+        scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=50, gamma=0.5)
+    else:
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=20, min_lr=1e-5
+        )
+
+    best_val_acc = 0.0
+    best_state: dict | None = None
+    for _ in range(epochs):
+        train_epoch(model, train_loader, optimizer, device, grad_clip=grad_clip)
+        val_loss, val_acc = evaluate(model, val_loader, device)
+        if scheduler_type == "steplr":
+            scheduler.step()
+        else:
+            scheduler.step(val_loss)
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            best_state = {kk: v.cpu().clone() for kk, v in model.state_dict().items()}
+
+    if best_state is not None:
+        model.load_state_dict({kk: v.to(device) for kk, v in best_state.items()})
     _, test_acc = evaluate(model, test_loader, device)
     return test_acc
 
@@ -80,10 +160,12 @@ def run_cv(
     epochs: int = 100,
     batch_size: int = 32,
     dropout: float = 0.5,
+    lr: float = 0.01,
     seed: int = 42,
     pooling: str | None = None,
     jk: str = "last",
     grad_clip: float = 1.0,
+    scheduler_type: str = "plateau",
     device: torch.device | None = None,
 ) -> tuple[float, float, list[float]]:
     if device is None:
@@ -99,10 +181,12 @@ def run_cv(
             epochs=epochs,
             batch_size=batch_size,
             dropout=dropout,
+            lr=lr,
             seed=seed,
             pooling=pooling,
             jk=jk,
             grad_clip=grad_clip,
+            scheduler_type=scheduler_type,
             device=device,
         )
         accs.append(acc)
@@ -157,6 +241,10 @@ def main() -> None:
     p.add_argument("--pooling", default=None, choices=["sum", "mean", "max"])
     p.add_argument("--jk", default="last", choices=["last", "cat", "max"])
     p.add_argument("--grad-clip", type=float, default=1.0, metavar="NORM", help="Max gradient norm (0 = disabled)")
+    p.add_argument("--scheduler", default="plateau", choices=["plateau", "steplr"],
+                   help="LR scheduler: plateau=ReduceLROnPlateau, steplr=StepLR(step=50,gamma=0.5)")
+    p.add_argument("--use-canonical-split", action="store_true",
+                   help="Use OGB canonical train/val/test split instead of k-fold CV (OGB datasets only)")
     p.add_argument("--out", default="result/results.json")
     args = p.parse_args()
 
@@ -174,8 +262,39 @@ def main() -> None:
     results: dict = {}
     for ds in args.datasets:
         results[ds] = {}
-        dataset = load_dataset(ds)
         epochs = args.epochs if args.epochs is not None else _DATASET_EPOCHS.get(ds, 100)
+
+        if args.use_canonical_split:
+            # OGB canonical split: single train/val/test run per model
+            for mdl in args.models:
+                print(f"=== {ds} | {mdl.upper()} === ({epochs} epochs, canonical split)")
+                if device.type == "cuda":
+                    torch.cuda.reset_peak_memory_stats()
+                t0 = time.time()
+                test_acc = run_canonical_single(
+                    ds, mdl,
+                    epochs=epochs,
+                    batch_size=args.batch_size,
+                    dropout=args.dropout,
+                    seed=args.seed,
+                    pooling=args.pooling,
+                    jk=args.jk,
+                    grad_clip=args.grad_clip,
+                    scheduler_type=args.scheduler,
+                    device=device,
+                )
+                elapsed = time.time() - t0
+                entry: dict = {
+                    "test_acc": round(test_acc * 100, 1),
+                    "wall_clock_s": round(elapsed, 1),
+                }
+                if device.type == "cuda":
+                    entry["peak_gpu_mb"] = round(torch.cuda.max_memory_allocated() / 1e6, 1)
+                results[ds][mdl] = entry
+                print(f"  → {test_acc * 100:.1f}%  ({elapsed:.0f}s)\n")
+            continue
+
+        dataset = load_dataset(ds)
         for mdl in args.models:
             if mdl == "gine" and dataset.num_edge_features == 0:
                 print(f"=== {ds} | {mdl.upper()} === SKIPPED (no edge features)\n")
@@ -195,10 +314,11 @@ def main() -> None:
                 pooling=args.pooling,
                 jk=args.jk,
                 grad_clip=args.grad_clip,
+                scheduler_type=args.scheduler,
                 device=device,
             )
             elapsed = time.time() - t0
-            entry: dict = {
+            entry = {
                 "mean": round(mean * 100, 1),
                 "std": round(std * 100, 1),
                 "fold_accs": [round(a * 100, 2) for a in fold_accs],

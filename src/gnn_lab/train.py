@@ -251,6 +251,79 @@ def train_epoch_edge_reg(
     return total_loss / max(total, 1)
 
 
+# ---------------------------------------------------------------------------
+# Link prediction (binary edge existence)
+# ---------------------------------------------------------------------------
+
+
+def train_epoch_link(
+    model: torch.nn.Module,
+    data,
+    edge_index: torch.Tensor,
+    edge_label_index: torch.Tensor,
+    edge_labels: torch.Tensor,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    grad_clip: float = 0.0,
+) -> float:
+    """One epoch of link prediction training via dot-product edge scoring.
+
+    ``model`` should use ``output_level="edge"`` to return raw node embeddings.
+    ``edge_label_index``: ``[2, num_edges]`` with both positive and negative edges.
+    ``edge_labels``: ``[num_edges]`` binary (1 = positive, 0 = negative).
+    """
+    model.train()
+    data = data.to(device)
+    optimizer.zero_grad()
+    node_emb = model(data.x.float(), edge_index.to(device), batch=None)
+    src, dst = edge_label_index.to(device)
+    scores = (node_emb[src] * node_emb[dst]).sum(dim=-1)
+    loss = F.binary_cross_entropy_with_logits(scores, edge_labels.float().to(device))
+    loss.backward()
+    if grad_clip > 0:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    optimizer.step()
+    return loss.item()
+
+
+@torch.no_grad()
+def evaluate_link(
+    model: torch.nn.Module,
+    data,
+    edge_index: torch.Tensor,
+    pos_edges: torch.Tensor,
+    neg_edges: torch.Tensor,
+    device: torch.device,
+    k: int = 50,
+) -> dict:
+    """Compute Hits@K and MRR on positive vs negative edges.
+
+    ``pos_edges``: ``[2, num_pos]``
+    ``neg_edges``: ``[2, num_neg]`` — OGB-style negatives for fair comparison.
+
+    Rank of each positive = number of negatives with score ≥ positive score + 1.
+    Hits@K = fraction of positives with rank ≤ K.
+    """
+    model.eval()
+    data = data.to(device)
+    node_emb = model(data.x.float(), edge_index.to(device), batch=None)
+
+    pos_scores = (node_emb[pos_edges[0].to(device)] * node_emb[pos_edges[1].to(device)]).sum(dim=-1)
+    neg_scores = (node_emb[neg_edges[0].to(device)] * node_emb[neg_edges[1].to(device)]).sum(dim=-1)
+
+    # Batch over positives to cap memory at ~10M comparisons per chunk
+    n_pos = pos_scores.numel()
+    max_batch = max(1, 10_000_000 // max(neg_scores.numel(), 1))
+    ranks = torch.zeros(n_pos, dtype=torch.long, device=device)
+    for i in range(0, n_pos, max_batch):
+        ps = pos_scores[i : i + max_batch]
+        ranks[i : i + max_batch] = (neg_scores.unsqueeze(0) >= ps.unsqueeze(1)).sum(dim=1) + 1
+
+    hits_at_k = float((ranks <= k).float().mean().item())
+    mrr = float((1.0 / ranks.float()).mean().item())
+    return {"hits_at_k": hits_at_k, "mrr": mrr, "k": k}
+
+
 @torch.no_grad()
 def evaluate_edge_reg(
     model: torch.nn.Module,

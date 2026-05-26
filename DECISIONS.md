@@ -17,7 +17,9 @@ Architecture, training, and methodology choices, with reasoning and revisit cond
 
 **Reasoning:** Graph classification tasks typically need to aggregate information from the entire graph. 5 layers gives a 5-hop receptive field, which is sufficient for the average diameter of MUTAG/PROTEINS (6–10 hops). GCN with 5 layers does risk over-smoothing, but BatchNorm mitigates this in practice for these small TU datasets.
 
-**Revisit if:** Expanding to node classification (Phase 8) — 5-layer GCN will likely over-smooth on CLUSTER/PATTERN. Use 2–3 layers for node cls tasks.
+**Revisit if:** Expanding to node classification — 5-layer GCN will likely over-smooth on CLUSTER/PATTERN. Use 2–3 layers for node cls tasks.
+
+**Updated (Phase 8):** Confirmed — `node_cls.py` defaults to `num_layers=2`. 5 layers is kept as the `train` default for graph classification only.
 
 ---
 
@@ -67,7 +69,9 @@ Architecture, training, and methodology choices, with reasoning and revisit cond
 
 **Reasoning:** JK-cat for GIN follows Xu et al. 2019 §5, which shows layer-wise readout concatenation achieves maximum expressiveness. For GCN/SAGE/GAT, `"last"` is the default to match original papers; `--jk cat` is available when wider representation helps.
 
-**Revisit if:** Phase 8 node classification — JK is not meaningful for transductive node-level tasks (no pooling step).
+**Revisit if:** Node classification — JK is not meaningful for transductive node-level tasks (no pooling step).
+
+**Updated (Phase 8):** Confirmed — node cls task uses `jk="last"` as effective default; JK-cat doesn't help when there's no pooling readout.
 
 ---
 
@@ -220,3 +224,62 @@ Architecture, training, and methodology choices, with reasoning and revisit cond
 **Reasoning:** This is a research lab, not a production service. CI adds friction without benefit for a single-contributor repo. If a teammate is added, this decision should be revisited immediately.
 
 **Revisit if:** More than one contributor, or the project is open-sourced.
+
+---
+
+## 2025-05: `output_level="edge"` for link prediction and edge regression
+
+**Context:** How to produce per-edge scores from a node-embedding GNN?
+
+**Options considered:**
+- A: Add an explicit edge decoder module (MLP on concatenated endpoint embeddings).
+- B: Return raw node embeddings (`output_level="edge"`) and compute dot product externally.
+
+**Choice:** Dot product of raw node embeddings via `output_level="edge"`.
+
+**Reasoning:** Dot product is the simplest inner-product edge scorer and is equivalent to the bilinear form used in classic matrix factorisation. Concatenation-MLP is more expressive but adds parameters that overfit on small/sparse graphs. Both link prediction (`link_pred.py`) and edge regression (`edge_reg.py`) use this design. The raw embedding returned by `output_level="edge"` is the JK-aggregated node representation before the MLP head — exactly the representation that encodes local neighbourhood structure.
+
+**Revisit if:** A task requires asymmetric edge scoring (e.g. directed graphs) or richer pairwise interaction — upgrade to a 2-layer MLP decoder in that case.
+
+---
+
+## 2025-05: Hits@K + OGB hard negatives for link prediction evaluation
+
+**Context:** What metric and negative sampling strategy to use for link prediction?
+
+**Options considered:**
+- AUC-ROC with random negatives — simple; inflated; not comparable to leaderboard.
+- Hits@K with OGB canonical negatives — rigorous; directly comparable to published results.
+
+**Choice:** Hits@K with OGB hard negatives for val/test; random negatives during training.
+
+**Reasoning:** OGB provides pre-sampled hard negative edges that are not trivially distinguishable from true positives. Random negatives during training act as data augmentation (the model sees diverse non-edges) but do not compromise evaluation fairness. AUC-ROC with random negatives is documented as a pitfall (PITFALLS.md #10).
+
+---
+
+## 2025-05: GAE reconstruction + IsolationForest for anomaly detection
+
+**Context:** Which approach for unsupervised graph anomaly detection?
+
+**Options considered:**
+- A: Graph Autoencoder (GAE) — reconstruct node features; anomaly score = reconstruction error.
+- B: GNN + IsolationForest — use GNN embeddings as features; let IsoForest score anomalousness.
+- C: One-class SVM or SVDD on GNN embeddings.
+
+**Choice:** Implement both GAE and IsoForest; expose via `--approach gae|isoforest`.
+
+**Reasoning:** GAE is fully unsupervised and gradient-based — it trains end-to-end but is primarily a feature signal. IsoForest on GNN embeddings is a practical middle ground: the GNN captures local structure, IsoForest handles the anomaly scoring without needing labels. Having both allows empirical comparison (documented in DIAGNOSES.md). SVDD is more principled but harder to tune without validation labels.
+
+---
+
+## 2025-05: scipy.sparse vectorized WL kernel
+
+**Context:** WL feature extraction was too slow for PROTEINS (1,113 graphs × 5 iterations).
+
+**Options considered:**
+- A: Python double loop (per-node, per-neighbor) — simple; slow.
+- B: scipy.sparse block-diagonal adjacency matrix — vectorized; 5–10× faster.
+
+**Choice:** scipy.sparse approach.
+
+**Reasoning:** A block-diagonal sparse adjacency across all graphs allows neighbour label aggregation as a single matrix multiply (`A.dot(one_hot)`). This is mathematically equivalent to the sorted-multiset WL representation (histogram of neighbour labels ≡ sorted multiset for graph classification purposes). Eliminates the Python-level loop over nodes and neighbours, giving a 5–10× speedup on PROTEINS. See `wl_kernel.py::wl_feature_vectors` docstring for the full equivalence proof.

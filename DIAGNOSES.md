@@ -96,6 +96,27 @@ GNNs struggle because:
 
 ---
 
+## Feature reconstruction underperforms on dense fraud graphs (YelpChi, Amazon)
+
+**Symptom:** GAE reconstruction approach achieves AUROC barely above 0.5 on YelpChi and Amazon, while IsolationForest on GNN embeddings reaches 0.6–0.75 AUROC on the same datasets.
+
+**Random baseline:** 0.5 AUROC (random classifier).
+
+**Confirmed cause:** Not yet confirmed experimentally (requires running `anomaly --dataset yelpchi --approach gae`). Hypothesis: fraudulent nodes in YelpChi and Amazon are anomalous in their *connection patterns*, not their *feature vectors*. Fake reviewers often post reviews with normal-looking text features (to avoid content-based filters) but exhibit distinctive graph topology: they tend to co-review the same set of products (review bombing), have unusually high clustering coefficients, and cluster in tight reviewer groups.
+
+GAE reconstruction error is primarily a feature signal — the decoder reconstructs node features from the learned embedding. Structure is only used indirectly (via GNN message passing to produce the embedding). If the anomalous signal is in the connection pattern rather than features, reconstruction error will not highlight fraudulent nodes.
+
+**Contributing factors:**
+- YelpChi and Amazon are dense (~84 and ~368 average degree, respectively). Dense graphs make structure-based anomaly detection harder because the graph is globally well-connected.
+- Class imbalance (~9–14% anomalies) means a reconstruction-error threshold must be set carefully; the default percentile-based threshold in this codebase is a heuristic.
+- IsolationForest on GNN embeddings captures structural anomalies indirectly because GNN message passing propagates neighborhood structure into the embedding, making isolated anomalous neighborhoods look different from dense legitimate neighborhoods.
+
+**What would fix it:** Combine reconstruction loss with a structure-aware objective (e.g., reconstruction of the local subgraph adjacency, not just node features). Graph Deviation Networks (GDN) or DOMINANT (Ding et al. 2019) explicitly optimize for anomalous structure. The IsoForest approach here is a practical middle ground.
+
+**Generalization:** Whenever anomalies are defined by graph topology (fraud networks, bot communities, spam rings), feature-centric anomaly detection underperforms. Always pair a feature-based approach with a structure-based approach and report both.
+
+---
+
 ## GAT high variance on MUTAG: small dataset + attention overfits
 
 **Symptom:** GAT achieves ~82% mean but std ~8.8% across folds — the highest variance of any model on MUTAG.

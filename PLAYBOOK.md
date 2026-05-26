@@ -10,10 +10,12 @@ Run all applicable baselines before training any GNN. This table is the checklis
 
 | Task | Random / majority | Features-only | Structure-only | Features + structure (non-DL) |
 | --- | --- | --- | --- | --- |
-| **Graph classification** | majority class ratio | `mean-pool x → MLP` (`feature-mlp`) | WL-SVM (`wl`), Graph2Vec + SVM (`baseline --method graph2vec`) | graph stats + features → RF (`baseline --method graph-stats-rf`) |
-| **Node classification** | majority class ratio | MLP on x (ignore edges) | Label Propagation; node2vec + LR | C&S (Correct & Smooth) |
-| **Graph regression** | mean of train labels | mean-pool x → MLP | — | Morgan fingerprint + RF (molecules) |
-| **Edge regression** | mean of train edge weights | dot product of node features | node2vec dot product | SVD (for bipartite / rating graphs) |
+| **Graph classification** | majority class ratio | `feature-mlp` ([baselines.py](src/gnn_lab/baselines.py)) | `wl` ([wl_kernel.py](src/gnn_lab/wl_kernel.py)); `graph2vec` ([baselines.py](src/gnn_lab/baselines.py)) | `graph-stats-rf` ([baselines.py](src/gnn_lab/baselines.py)) |
+| **Node classification** | majority class ratio | `node-mlp` ([baselines.py](src/gnn_lab/baselines.py)) | `label-prop` ([baselines.py](src/gnn_lab/baselines.py)); `node2vec-lr` ([baselines.py](src/gnn_lab/baselines.py)) | `correct-and-smooth` ([baselines.py](src/gnn_lab/baselines.py)) |
+| **Graph regression** | `reg-mean` ([baselines.py](src/gnn_lab/baselines.py)) | `reg-feature-mlp` ([baselines.py](src/gnn_lab/baselines.py)) | — | `reg-graph-stats-rf` ([baselines.py](src/gnn_lab/baselines.py)); `reg-morgan-fp-rf` ([baselines.py](src/gnn_lab/baselines.py)) |
+| **Edge regression** | `edge-mean` ([baselines.py](src/gnn_lab/baselines.py)) | `edge-dot` ([baselines.py](src/gnn_lab/baselines.py)) | — | TODO: SVD for bipartite/rating graphs |
+| **Link prediction** | random Hits@K | — | `link-cn`, `link-aa`, `link-ra` ([baselines.py](src/gnn_lab/baselines.py)) | `link-node2vec` ([baselines.py](src/gnn_lab/baselines.py)) |
+| **Anomaly detection** | AUROC 0.5 | — | `anomaly-isoforest`, `anomaly-lof` ([baselines.py](src/gnn_lab/baselines.py)) | — |
 
 ### Reading the matrix
 

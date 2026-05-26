@@ -41,6 +41,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--wandb", action="store_true")
     p.add_argument("--compile", action="store_true")
     p.add_argument("--num-workers", type=int, default=None)
+    p.add_argument("--no-bn", action="store_true", help="Disable BatchNorm in GIN/GINE MLP (ablation)")
     args = p.parse_args()
 
     if args.config:
@@ -119,6 +120,7 @@ def main() -> None:
         jk=args.jk,
         heads=args.heads,
         edge_dim=edge_dim,
+        use_bn=not args.no_bn,
     ).to(device)
     print(f"  Model: {args.model.upper()}  |  Params: {sum(p.numel() for p in model.parameters()):,}")
 
