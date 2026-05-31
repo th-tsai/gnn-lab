@@ -1,0 +1,24 @@
+datasets:
+  - MUTAG
+  - PROTEINS
+
+models:
+  - gin
+  - gcn
+  - sage
+  - gat
+
+baselines:
+  - wl-svm
+  - ecfp-rf
+
+seed: 42
+data_root: data
+folds: 10
+hidden_channels: 64
+num_layers: 5
+dropout: 0.5
+lr: 0.01
+epochs: 100
+batch_size: 32
+wl_h: 5
