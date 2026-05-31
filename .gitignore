@@ -225,3 +225,6 @@ result/results_v2.json
 *.egg-info/
 build/
 dist/
+
+# Result
+.results/
