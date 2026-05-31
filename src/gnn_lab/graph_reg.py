@@ -1,118 +1,173 @@
-"""Graph regression — ``python main.py train-reg``."""
+"""Graph regression — uv run main.py train-graph-reg"""
+
 from __future__ import annotations
 
-import argparse
+import json
+import time
+from pathlib import Path
 
 import torch
 import yaml
-from torch_geometric.data import DataLoader
+from torch_geometric.loader import DataLoader
+from tqdm import tqdm
 
-from .dataset import load_qm9, load_zinc
+from .baselines import BaselineNotApplicable, run_reg_baseline
+from .dataset import load_reg
 from .model import get_model
 from .train import evaluate_regression, train_epoch_regression
 
-QM9_TARGET = 4  # HOMO-LUMO gap (eV)
+_CONFIG = "config/train-graph-reg.yaml"
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="GNN graph regression")
-    p.add_argument("--config", metavar="FILE", help="YAML config file (CLI args override)")
-    p.add_argument("--dataset", default="zinc", choices=["zinc", "qm9"])
-    p.add_argument("--model", default="gin", choices=["gin", "gine", "gcn", "sage", "gat"])
-    p.add_argument("--hidden-channels", type=int, default=64)
-    p.add_argument("--num-layers", type=int, default=5)
-    p.add_argument("--dropout", type=float, default=0.0)
-    p.add_argument("--lr", type=float, default=0.001)
-    p.add_argument("--epochs", type=int, default=300)
-    p.add_argument("--batch-size", type=int, default=128)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--data-root", default="data")
-    args = p.parse_args()
-
-    if args.config:
-        with open(args.config) as f:
-            cfg = yaml.safe_load(f)
-        for key, val in cfg.items():
-            dest = key.replace("-", "_")
-            if hasattr(args, dest) and getattr(args, dest) == p.get_default(dest):
-                setattr(args, dest, val)
-
-    return args
-
-
-def main() -> None:
-    args = parse_args()
-    torch.manual_seed(args.seed)
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
-    nw = 4 if device.type == "cuda" else 0
+def _run_gnn(
+    model_name: str,
+    train_d,
+    val_d,
+    test_d,
+    in_channels: int,
+    edge_dim: int,
+    cfg: dict,
+    device: torch.device,
+) -> float:
+    """Train one model, return test MAE."""
     pin = device.type == "cuda"
 
-    print(f"Loading {args.dataset}...")
-    target_idx: int | None = None
-    if args.dataset == "zinc":
-        train_d, val_d, test_d = load_zinc(root=f"{args.data_root}/zinc")
-        in_channels = train_d.num_node_features
-        edge_dim = train_d.num_edge_features if hasattr(train_d, "num_edge_features") else 0
-    else:
-        dataset = load_qm9(root=f"{args.data_root}/qm9")
-        target_idx = QM9_TARGET
-        n = len(dataset)
-        n_train = int(0.8 * n)
-        n_val = int(0.1 * n)
-        idx = torch.randperm(n, generator=torch.Generator().manual_seed(args.seed))
-        train_d = dataset[idx[:n_train]]
-        val_d = dataset[idx[n_train : n_train + n_val]]
-        test_d = dataset[idx[n_train + n_val :]]
-        in_channels = dataset.num_node_features
-        edge_dim = dataset.num_edge_features if hasattr(dataset, "num_edge_features") else 0
+    def _loader(d, shuffle: bool = False) -> DataLoader:
+        return DataLoader(
+            d, batch_size=cfg["batch_size"], shuffle=shuffle, num_workers=0, pin_memory=pin
+        )
 
-    train_loader = DataLoader(train_d, batch_size=args.batch_size, shuffle=True, num_workers=nw, pin_memory=pin)
-    val_loader = DataLoader(val_d, batch_size=args.batch_size, num_workers=nw, pin_memory=pin)
-    test_loader = DataLoader(test_d, batch_size=args.batch_size, num_workers=nw, pin_memory=pin)
-    print(f"  Train: {len(train_d)}  |  Val: {len(val_d)}  |  Test: {len(test_d)}")
-
-    if args.model == "gine" and edge_dim == 0:
-        raise SystemExit(f"GINE requires edge features but {args.dataset} has none.")
+    train_loader = _loader(train_d, shuffle=True)
+    val_loader = _loader(val_d)
+    test_loader = _loader(test_d)
 
     model = get_model(
-        args.model,
+        model_name,
         in_channels=in_channels,
-        hidden_channels=args.hidden_channels,
-        num_layers=args.num_layers,
+        hidden_channels=cfg["hidden_channels"],
+        num_layers=cfg["num_layers"],
         num_classes=1,
-        dropout=args.dropout,
+        dropout=cfg["dropout"],
         pooling="sum",
         edge_dim=edge_dim,
     ).to(device)
-    print(f"  Model: {args.model.upper()}  |  Params: {sum(p.numel() for p in model.parameters()):,}")
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=20)
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=20
+    )
 
     best_val_mae = float("inf")
-    patience_counter = 0
-    for epoch in range(1, args.epochs + 1):
-        train_loss = train_epoch_regression(model, train_loader, optimizer, device, target_idx=target_idx)
-        val_mae, val_rmse = evaluate_regression(model, val_loader, device, target_idx=target_idx)
-        scheduler.step(val_mae)
-
-        if val_mae < best_val_mae:
-            best_val_mae = val_mae
-            patience_counter = 0
-        else:
-            patience_counter += 1
-            if patience_counter >= 50:
-                print(f"Early stopping at epoch {epoch}")
+    best_state: dict | None = None
+    patience = 0
+    with tqdm(range(cfg["epochs"]), desc="    training", leave=False, ncols=88) as pbar:
+        for _ in pbar:
+            train_loss = train_epoch_regression(model, train_loader, optimizer, device)
+            val_mae, _ = evaluate_regression(model, val_loader, device)
+            scheduler.step(val_mae)
+            if val_mae < best_val_mae:
+                best_val_mae = val_mae
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                patience = 0
+            else:
+                patience += 1
+            pbar.set_postfix(loss=f"{train_loss:.3f}", val_mae=f"{val_mae:.3f}", pat=patience)
+            if patience >= 50:
                 break
 
-        if epoch % 10 == 0:
-            print(f"Epoch {epoch:3d} | Loss {train_loss:.4f} | Val MAE {val_mae:.4f} | Val RMSE {val_rmse:.4f}")
+    if best_state is not None:
+        model.load_state_dict(best_state)
+    test_mae, _ = evaluate_regression(model, test_loader, device)
+    return test_mae
 
-    print(f"\nBest Val MAE: {best_val_mae:.4f}")
-    test_mae, test_rmse = evaluate_regression(model, test_loader, device, target_idx=target_idx)
-    print(f"Test MAE: {test_mae:.4f}  |  Test RMSE: {test_rmse:.4f}")
+
+def main() -> None:
+    with open(_CONFIG) as f:
+        cfg = yaml.safe_load(f)
+
+    torch.manual_seed(cfg["seed"])
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}\n")
+
+    # results[dataset][model] = test_mae
+    results: dict[str, dict[str, float]] = {}
+
+    for ds_name in cfg["datasets"]:
+        print("=" * 52)
+        print(f"Dataset: {ds_name}")
+        print("=" * 52)
+
+        train_d, val_d, test_d = load_reg(ds_name, root=cfg["data_root"], seed=cfg["seed"])
+        in_channels = train_d.num_node_features
+        edge_dim = getattr(train_d, "num_edge_features", 0)
+
+        print(f"  Train: {len(train_d)}  |  Val: {len(val_d)}  |  Test: {len(test_d)}")
+        print(f"  Node features: {in_channels}  |  Edge features: {edge_dim}\n")
+
+        ds_results: dict[str, float] = {}
+
+        for method in cfg.get("baselines", []):
+            print(f"  [{method}] running...", end="", flush=True)
+            try:
+                mae = run_reg_baseline(method, train_d, test_d)
+            except BaselineNotApplicable as e:
+                print(f"\r  [{method:<8}]  skipped ({e})")
+                continue
+            ds_results[method] = mae
+            print(f"\r  [{method:<8}]  MAE = {mae:.4f}")
+
+        for model_name in cfg["models"]:
+            if model_name == "gine" and edge_dim == 0:
+                print(f"  [{model_name:<8}]  skipped (no edge features)")
+                continue
+            print(f"  [{model_name}] training:")
+            mae = _run_gnn(model_name, train_d, val_d, test_d, in_channels, edge_dim, cfg, device)
+            ds_results[model_name] = mae
+            print(f"  [{model_name:<8}]  MAE = {mae:.4f}")
+
+        results[ds_name] = ds_results
+        print()
+
+    _print_reg_table(results)
+    _save_results(results, cfg)
+
+
+def _save_results(results: dict, cfg: dict) -> None:
+    out_dir = Path("results/graph-reg")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fname = out_dir / f"{time.strftime('%Y%m%d_%H%M%S')}.json"
+    payload = {
+        "config": cfg,
+        "results": {
+            ds: {model: round(mae, 6) for model, mae in models.items()}
+            for ds, models in results.items()
+        },
+    }
+    fname.write_text(json.dumps(payload, indent=2))
+    print(f"Results saved to {fname}\n")
+
+
+def _print_reg_table(results: dict) -> None:
+    all_models = list(dict.fromkeys(k for ds in results.values() for k in ds))
+    datasets = list(results)
+    col_w = 12
+    header = f"{'Model':<10}" + "".join(f"{ds:>{col_w}}" for ds in datasets)
+    sep = "=" * len(header)
+    print(sep)
+    print("Summary — test MAE")
+    print(sep)
+    print(header)
+    print("-" * len(header))
+    for model in all_models:
+        row = f"{model:<10}"
+        for ds in datasets:
+            if model in results[ds]:
+                cell = f"{results[ds][model]:.4f}"
+            else:
+                cell = "—"
+            row += cell.rjust(col_w)
+        print(row)
+    print()
 
 
 if __name__ == "__main__":

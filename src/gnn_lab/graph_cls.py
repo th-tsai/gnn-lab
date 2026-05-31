@@ -1,89 +1,166 @@
-"""Graph classification — ``python main.py train``."""
+"""Graph classification — uv run main.py train-graph-cls"""
+
 from __future__ import annotations
 
-import argparse
+import json
+import time
+from pathlib import Path
 
 import torch
 import yaml
+from tqdm import tqdm
 
-from .dataset import get_simple_loaders, load_dataset
+from .baselines import BaselineNotApplicable, run_cls_baseline
+from .dataset import get_kfold_loaders, load_cls
 from .model import get_model
-from .train import evaluate, evaluate_metrics, train_epoch
+from .train import evaluate, train_epoch
+
+_CONFIG = "config/train-graph-cls.yaml"
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="GNN graph classification")
-    p.add_argument("--config", metavar="FILE", help="YAML config file (CLI args override)")
-    p.add_argument("--dataset", default="MUTAG", help="TUDataset name")
-    p.add_argument("--model", default="gin", choices=["gin", "gine", "gcn", "sage", "gat"])
-    p.add_argument("--hidden-channels", type=int, default=64)
-    p.add_argument("--num-layers", type=int, default=5)
-    p.add_argument("--dropout", type=float, default=0.5)
-    p.add_argument("--lr", type=float, default=0.01)
-    p.add_argument("--epochs", type=int, default=100)
-    p.add_argument("--batch-size", type=int, default=32)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--data-root", default="data")
-    args = p.parse_args()
+def _run_gnn(
+    model_name: str, dataset, cfg: dict, device: torch.device
+) -> tuple[float, float]:
+    """K-fold CV for one model. Returns (mean_acc, std_acc)."""
+    pin = device.type == "cuda"
+    edge_dim = getattr(dataset, "num_edge_features", 0)
+    fold_accs: list[float] = []
 
-    if args.config:
-        with open(args.config) as f:
-            cfg = yaml.safe_load(f)
-        for key, val in cfg.items():
-            dest = key.replace("-", "_")
-            if hasattr(args, dest) and getattr(args, dest) == p.get_default(dest):
-                setattr(args, dest, val)
+    for fold in range(cfg["folds"]):
+        train_loader, val_loader, test_loader = get_kfold_loaders(
+            dataset,
+            fold=fold,
+            k=cfg["folds"],
+            batch_size=cfg["batch_size"],
+            seed=cfg["seed"],
+            num_workers=0,
+            pin_memory=pin,
+        )
+        model = get_model(
+            model_name,
+            in_channels=dataset.num_node_features,
+            hidden_channels=cfg["hidden_channels"],
+            num_layers=cfg["num_layers"],
+            num_classes=dataset.num_classes,
+            dropout=cfg["dropout"],
+            edge_dim=edge_dim,
+        ).to(device)
+        optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5, patience=20
+        )
 
-    return args
+        desc = f"    fold {fold + 1}/{cfg['folds']}"
+        with tqdm(range(cfg["epochs"]), desc=desc, leave=False, ncols=88) as pbar:
+            for _ in pbar:
+                train_loss, _ = train_epoch(model, train_loader, optimizer, device)
+                val_loss, _ = evaluate(model, val_loader, device)
+                scheduler.step(val_loss)
+                pbar.set_postfix(loss=f"{train_loss:.3f}", val=f"{val_loss:.3f}")
+
+        _, test_acc = evaluate(model, test_loader, device)
+        fold_accs.append(test_acc)
+        tqdm.write(f"{desc}: acc={test_acc * 100:.1f}%")
+
+    mean = sum(fold_accs) / len(fold_accs)
+    std = (sum((a - mean) ** 2 for a in fold_accs) / len(fold_accs)) ** 0.5
+    return mean, std
 
 
 def main() -> None:
-    args = parse_args()
-    torch.manual_seed(args.seed)
+    with open(_CONFIG) as f:
+        cfg = yaml.safe_load(f)
 
+    torch.manual_seed(cfg["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
+    print(f"Device: {device}\n")
 
-    print(f"Loading {args.dataset}...")
-    dataset = load_dataset(args.dataset, root=args.data_root)
-    train_loader, val_loader, test_loader = get_simple_loaders(
-        dataset, batch_size=args.batch_size, seed=args.seed,
-        num_workers=4 if device.type == "cuda" else 0,
-        pin_memory=device.type == "cuda",
-    )
-    print(f"  Graphs: {len(dataset)}  |  Features: {dataset.num_node_features}  |  Classes: {dataset.num_classes}")
+    # results[dataset][model] = (mean_acc, std_acc)
+    results: dict[str, dict[str, tuple[float, float]]] = {}
 
-    edge_dim = dataset.num_edge_features if hasattr(dataset, "num_edge_features") else 0
-    if args.model == "gine" and edge_dim == 0:
-        raise SystemExit(f"GINE requires edge features but {args.dataset} has none.")
+    for ds_name in cfg["datasets"]:
+        print("=" * 52)
+        print(f"Dataset: {ds_name}")
+        print("=" * 52)
+        dataset = load_cls(ds_name, root=cfg["data_root"])
+        print(
+            f"  Graphs: {len(dataset)}  |  Features: {dataset.num_node_features}  |  Classes: {dataset.num_classes}\n"
+        )
 
-    model = get_model(
-        args.model,
-        in_channels=dataset.num_node_features,
-        hidden_channels=args.hidden_channels,
-        num_layers=args.num_layers,
-        num_classes=dataset.num_classes,
-        dropout=args.dropout,
-        edge_dim=edge_dim,
-    ).to(device)
-    print(f"  Model: {args.model.upper()}  |  Params: {sum(p.numel() for p in model.parameters()):,}")
+        ds_results: dict[str, tuple[float, float]] = {}
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=20)
+        for method in cfg.get("baselines", []):
+            print(f"  [{method}] running...", end="", flush=True)
+            try:
+                mean, std = run_cls_baseline(
+                    method,
+                    dataset,
+                    folds=cfg["folds"],
+                    wl_h=cfg.get("wl_h", 5),
+                    seed=cfg["seed"],
+                )
+            except BaselineNotApplicable as e:
+                print(f"\r  [{method:<8}]  skipped ({e})")
+                continue
+            ds_results[method] = (mean, std)
+            print(f"\r  [{method:<8}]  {mean * 100:.1f} ± {std * 100:.1f}%")
 
-    best_val_acc = 0.0
-    for epoch in range(1, args.epochs + 1):
-        loss, train_acc = train_epoch(model, train_loader, optimizer, device)
-        val_loss, val_acc = evaluate(model, val_loader, device)
-        scheduler.step(val_loss)
-        best_val_acc = max(best_val_acc, val_acc)
-        if epoch % 10 == 0:
-            print(f"Epoch {epoch:3d} | Loss {loss:.4f} | Train {train_acc:.3f} | Val {val_acc:.3f}")
+        for model_name in cfg["models"]:
+            if model_name == "gine" and getattr(dataset, "num_edge_features", 0) == 0:
+                print(f"  [{model_name:<8}]  skipped (no edge features)")
+                continue
+            print(f"  [{model_name}] training {cfg['folds']} folds:")
+            mean, std = _run_gnn(model_name, dataset, cfg, device)
+            ds_results[model_name] = (mean, std)
+            print(f"  [{model_name:<8}]  {mean * 100:.1f} ± {std * 100:.1f}%")
 
-    print(f"\nBest Val: {best_val_acc:.3f}")
-    metrics = evaluate_metrics(model, test_loader, device)
-    print(f"Test Acc: {metrics['acc']:.3f}  |  F1: {metrics['f1']:.3f}")
-    print(metrics["confusion_matrix"])
+        results[ds_name] = ds_results
+        print()
+
+    _print_cls_table(results)
+    _save_results(results, cfg)
+
+
+def _save_results(results: dict, cfg: dict) -> None:
+    out_dir = Path("results/graph-cls")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fname = out_dir / f"{time.strftime('%Y%m%d_%H%M%S')}.json"
+    payload = {
+        "config": cfg,
+        "results": {
+            ds: {
+                model: {"mean": round(m, 6), "std": round(s, 6)}
+                for model, (m, s) in models.items()
+            }
+            for ds, models in results.items()
+        },
+    }
+    fname.write_text(json.dumps(payload, indent=2))
+    print(f"Results saved to {fname}\n")
+
+
+def _print_cls_table(results: dict) -> None:
+    all_models = list(dict.fromkeys(k for ds in results.values() for k in ds))
+    datasets = list(results)
+    col_w = 18
+    header = f"{'Model':<10}" + "".join(f"{ds:>{col_w}}" for ds in datasets)
+    sep = "=" * len(header)
+    print(sep)
+    print("Summary — accuracy (%, 10-fold CV mean ± std)")
+    print(sep)
+    print(header)
+    print("-" * len(header))
+    for model in all_models:
+        row = f"{model:<10}"
+        for ds in datasets:
+            if model in results[ds]:
+                m, s = results[ds][model]
+                cell = f"{m * 100:.1f} ± {s * 100:.1f}%"
+            else:
+                cell = "—"
+            row += cell.rjust(col_w)
+        print(row)
+    print()
 
 
 if __name__ == "__main__":

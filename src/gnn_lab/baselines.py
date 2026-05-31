@@ -1,37 +1,32 @@
-"""Classical ML baselines for graph classification and graph regression.
+"""Classical ML baselines.
 
-Usage
------
-    # Graph classification
-    uv run main.py baseline --task graph-cls --method wl-svm --dataset MUTAG
-    uv run main.py baseline --task graph-cls --method rf --dataset PROTEINS
+Available baselines:
+  Classification: wl-svm, ecfp-rf
+  Regression:     ecfp-rf
 
-    # Graph regression
-    uv run main.py baseline --task graph-reg --method wl-svr
-    uv run main.py baseline --task graph-reg --method rf
+`ecfp-rf` builds Morgan fingerprints from either:
+  - `data.smiles` (MoleculeNet datasets like ESOL), or
+  - reconstructed RDKit Mol from ZINC's atom_type / bond_type codes.
+Auto-skips on datasets where neither path produces a parseable molecule
+(e.g., PROTEINS, MUTAG via TUDataset).
 """
+
 from __future__ import annotations
 
-import argparse
 from collections import Counter, defaultdict
 
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.model_selection import StratifiedKFold
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC, SVR
-
-from .dataset import load_dataset, load_zinc
+from sklearn.svm import LinearSVC
 
 
-# ── WL subtree kernel ─────────────────────────────────────────────────────────
+class BaselineNotApplicable(Exception):
+    """Baseline can't run on this dataset (e.g., ECFP needs SMILES)."""
+
 
 def _wl_features(dataset, h: int = 5) -> np.ndarray:
-    """WL subtree kernel feature matrix: one row per graph.
-
-    Always pass train and test together — the label map must be shared so
-    feature indices are consistent across splits.
-    """
+    """WL subtree kernel features (one row per graph)."""
     adjs, graph_labels = [], []
     for data in dataset:
         ei = data.edge_index
@@ -66,7 +61,12 @@ def _wl_features(dataset, h: int = 5) -> np.ndarray:
         if iteration < h:
             graph_labels = [
                 [
-                    get_id(((iteration, labels[v]), tuple(sorted(labels[u] for u in adj[v]))))
+                    get_id(
+                        (
+                            (iteration, labels[v]),
+                            tuple(sorted(labels[u] for u in adj[v])),
+                        )
+                    )
                     for v in range(len(labels))
                 ]
                 for labels, adj in zip(graph_labels, adjs)
@@ -79,109 +79,150 @@ def _wl_features(dataset, h: int = 5) -> np.ndarray:
     return X
 
 
-# ── Graph-level features (structure + node feature moments) ──────────────────
+# Atom-type encoding used by ZINC (benchmarking-gnns convention).
+_ZINC_ATOMS = [
+    "C", "O", "N", "F", "C H1", "S", "Cl", "O -", "N H1 +", "Br",
+    "N H3 +", "N H2 +", "N +", "N -", "S -", "I", "P", "O H1 +", "N H1 -", "O +",
+    "S +", "P H1", "P H2", "C H2 -", "P +", "S H1 +", "C H1 -", "P H1 +",
+]
 
-def _graph_features(dataset) -> np.ndarray:
-    """Structural stats + per-dim node feature mean/std per graph."""
-    rows = []
-    for data in dataset:
-        n = data.num_nodes
-        ei = data.edge_index
-        deg: dict[int, int] = defaultdict(int)
-        for s in ei[0].tolist():
-            deg[s] += 1
-        e = ei.shape[1] // 2
-        feats = [
-            n, e,
-            2 * e / n if n > 0 else 0.0,
-            max(deg.values()) if deg else 0,
-            2 * e / (n * (n - 1)) if n > 1 else 0.0,
+
+def _parse_zinc_atom(spec: str):
+    """Parse a ZINC atom-type spec like 'C', 'N H1 +', or 'O -' into an RDKit Atom."""
+    from rdkit.Chem import Atom
+
+    parts = spec.split()
+    atom = Atom(parts[0])
+    charge, n_h, has_h = 0, 0, False
+    for tok in parts[1:]:
+        if tok == "+":
+            charge = 1
+        elif tok == "-":
+            charge = -1
+        elif tok.startswith("H"):
+            has_h = True
+            n_h = int(tok[1:]) if len(tok) > 1 else 1
+    atom.SetFormalCharge(charge)
+    if has_h:
+        atom.SetNumExplicitHs(n_h)
+        atom.SetNoImplicit(True)
+    return atom
+
+
+def _zinc_data_to_mol(data):
+    """Reconstruct an RDKit Mol from ZINC's atom_type / bond_type integer codes.
+
+    Returns None if the graph isn't ZINC-encoded or RDKit rejects it.
+    """
+    if data.x is None or getattr(data, "edge_attr", None) is None:
+        return None
+    # ZINC atom codes are integer; one-hot or continuous features aren't.
+    if data.x.dtype.is_floating_point:
+        return None
+
+    codes = [int(c) for c in data.x.view(-1).tolist()]
+    if not all(0 <= c < len(_ZINC_ATOMS) for c in codes):
+        return None
+
+    from rdkit import Chem
+    from rdkit.Chem import BondType, RWMol
+
+    bond_map = {1: BondType.SINGLE, 2: BondType.DOUBLE, 3: BondType.TRIPLE, 4: BondType.AROMATIC}
+    ea = data.edge_attr.view(-1)
+    if not all(int(b) in bond_map for b in ea.tolist()):
+        return None
+
+    mol = RWMol()
+    for c in codes:
+        mol.AddAtom(_parse_zinc_atom(_ZINC_ATOMS[c]))
+
+    ei = data.edge_index
+    seen: set[tuple[int, int]] = set()
+    for k in range(ei.shape[1]):
+        # PyG edge_index is bidirectional — dedup by canonical (a, b) with a < b.
+        i, j = int(ei[0, k]), int(ei[1, k])
+        a, b = (i, j) if i < j else (j, i)
+        if (a, b) in seen:
+            continue
+        seen.add((a, b))
+        mol.AddBond(a, b, bond_map[int(ea[k])])
+
+    try:
+        Chem.SanitizeMol(mol)
+    except Exception:
+        return None
+    return mol.GetMol()
+
+
+def _data_to_mol(data):
+    """Get an RDKit Mol from a Data object — data.smiles if present, else ZINC reconstruction."""
+    smi = getattr(data, "smiles", None)
+    if smi is not None:
+        from rdkit import Chem
+        return Chem.MolFromSmiles(smi)
+    return _zinc_data_to_mol(data)
+
+
+def _ecfp_features(dataset, radius: int = 2, n_bits: int = 2048) -> np.ndarray:
+    """Morgan/ECFP fingerprints from data.smiles or reconstructed ZINC Mol."""
+    from rdkit.Chem import AllChem
+
+    X = np.zeros((len(dataset), n_bits), dtype=np.float32)
+    n_ok = 0
+    for i, d in enumerate(dataset):
+        mol = _data_to_mol(d)
+        if mol is None:
+            continue
+        fp = AllChem.GetMorganFingerprintAsBitVect(mol, radius, nBits=n_bits)
+        X[i] = np.array(fp, dtype=np.float32)
+        n_ok += 1
+    if n_ok == 0:
+        raise BaselineNotApplicable(
+            "ECFP needs data.smiles (MoleculeNet) or ZINC-encoded atom_type/bond_type"
+        )
+    return X
+
+
+def run_cls_baseline(
+    method: str, dataset, folds: int = 10, wl_h: int = 5, seed: int = 42
+) -> tuple[float, float]:
+    """Returns (mean_acc, std_acc) as fractions in [0, 1]."""
+    y = np.array([int(d.y) for d in dataset])
+    skf = StratifiedKFold(n_splits=folds, shuffle=True, random_state=seed)
+
+    if method == "wl-svm":
+        X = _wl_features(dataset, h=wl_h)
+        accs = [
+            LinearSVC(C=1.0, max_iter=5000, dual="auto")
+            .fit(X[tr], y[tr])
+            .score(X[te], y[te])
+            for tr, te in skf.split(X, y)
         ]
-        if data.x is not None and data.num_node_features > 0:
-            x = data.x.numpy()
-            feats.extend(x.mean(axis=0).tolist())
-            feats.extend(x.std(axis=0).tolist())
-        rows.append(feats)
-    return np.array(rows, dtype=float)
+    elif method == "ecfp-rf":
+        X = _ecfp_features(dataset)
+        accs = [
+            RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=-1)
+            .fit(X[tr], y[tr])
+            .score(X[te], y[te])
+            for tr, te in skf.split(X, y)
+        ]
+    else:
+        raise ValueError(f"Unknown classification baseline: {method!r}")
+
+    return float(np.mean(accs)), float(np.std(accs))
 
 
-# ── Graph classification ──────────────────────────────────────────────────────
+def run_reg_baseline(method: str, train_data, test_data) -> float:
+    """Returns test MAE."""
+    if method != "ecfp-rf":
+        raise ValueError(f"Unknown regression baseline: {method!r}")
 
-def wl_svm(dataset, h: int = 5, folds: int = 10) -> None:
-    X = _wl_features(dataset, h=h)
-    y = np.array([int(d.y) for d in dataset])
-    skf = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
-    accs = [
-        SVC(kernel="linear", C=1.0).fit(X[tr], y[tr]).score(X[te], y[te])
-        for tr, te in skf.split(X, y)
-    ]
-    print(f"WL-SVM  h={h}, {folds}-fold: {np.mean(accs)*100:.1f} ± {np.std(accs)*100:.1f}%")
-
-
-def graph_rf(dataset, folds: int = 10) -> None:
-    X = _graph_features(dataset)
-    y = np.array([int(d.y) for d in dataset])
-    skf = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
-    accs = [
-        RandomForestClassifier(n_estimators=100, random_state=42).fit(X[tr], y[tr]).score(X[te], y[te])
-        for tr, te in skf.split(X, y)
-    ]
-    print(f"RF  {folds}-fold: {np.mean(accs)*100:.1f} ± {np.std(accs)*100:.1f}%")
-
-
-# ── Graph regression ──────────────────────────────────────────────────────────
-
-def wl_svr(data_root: str = "data", h: int = 5) -> None:
-    train_d, _, test_d = load_zinc(root=f"{data_root}/zinc")
-    n_train = len(train_d)
-    X = _wl_features(list(train_d) + list(test_d), h=h)
+    n_train = len(train_data)
+    combined = list(train_data) + list(test_data)
+    X = _ecfp_features(combined)
+    y_tr = np.array([float(d.y.view(-1)[0]) for d in train_data])
+    y_te = np.array([float(d.y.view(-1)[0]) for d in test_data])
     X_tr, X_te = X[:n_train], X[n_train:]
-    y_tr = np.array([float(d.y) for d in train_d])
-    y_te = np.array([float(d.y) for d in test_d])
-    scaler = StandardScaler()
-    X_tr = scaler.fit_transform(X_tr)
-    X_te = scaler.transform(X_te)
-    mae = np.abs(SVR(kernel="linear", C=1.0).fit(X_tr, y_tr).predict(X_te) - y_te).mean()
-    print(f"WL-SVR  h={h}  ZINC: MAE = {mae:.4f}")
-
-
-def reg_rf(data_root: str = "data") -> None:
-    train_d, _, test_d = load_zinc(root=f"{data_root}/zinc")
-    X_tr, y_tr = _graph_features(train_d), np.array([float(d.y) for d in train_d])
-    X_te, y_te = _graph_features(test_d), np.array([float(d.y) for d in test_d])
-    mae = np.abs(RandomForestRegressor(n_estimators=100, random_state=42).fit(X_tr, y_tr).predict(X_te) - y_te).mean()
-    print(f"RF  ZINC: MAE = {mae:.4f}")
-
-
-# ── CLI ───────────────────────────────────────────────────────────────────────
-
-def main() -> None:
-    p = argparse.ArgumentParser(description="Classical ML baselines")
-    p.add_argument("--task", required=True, choices=["graph-cls", "graph-reg"])
-    p.add_argument("--method", required=True, help="wl-svm | rf  (graph-cls)  /  wl-svr | rf  (graph-reg)")
-    p.add_argument("--dataset", default=None, help="TUDataset name for graph-cls (default: MUTAG)")
-    p.add_argument("--data-root", default="data")
-    p.add_argument("--folds", type=int, default=10)
-    p.add_argument("--wl-h", type=int, default=5)
-    args = p.parse_args()
-
-    if args.task == "graph-cls":
-        ds = load_dataset(args.dataset or "MUTAG", root=args.data_root)
-        if args.method == "wl-svm":
-            wl_svm(ds, h=args.wl_h, folds=args.folds)
-        elif args.method == "rf":
-            graph_rf(ds, folds=args.folds)
-        else:
-            raise SystemExit(f"Unknown method '{args.method}'. Choose: wl-svm, rf")
-
-    elif args.task == "graph-reg":
-        if args.method == "wl-svr":
-            wl_svr(data_root=args.data_root, h=args.wl_h)
-        elif args.method == "rf":
-            reg_rf(data_root=args.data_root)
-        else:
-            raise SystemExit(f"Unknown method '{args.method}'. Choose: wl-svr, rf")
-
-
-if __name__ == "__main__":
-    main()
+    model = RandomForestRegressor(n_estimators=200, random_state=42, n_jobs=-1)
+    preds = model.fit(X_tr, y_tr).predict(X_te)
+    return float(np.abs(preds - y_te).mean())
