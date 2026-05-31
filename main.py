@@ -1,19 +1,18 @@
 """Entry point
 
 Commands:
-  train-cls   GNN graph classification  (MUTAG, PROTEINS, ...)
-  train-reg   GNN graph regression      (ZINC, QM9)
-  baseline    Classical ML baselines    (WL-SVM/SVR, RF)
+  train-graph-cls   Run all models + baselines on all classification datasets (config/train-graph-cls.yaml)
+  train-graph-reg   Run all models + baselines on all regression datasets    (config/train-graph-reg.yaml)
 """
+
 from __future__ import annotations
 
 import importlib
 import sys
 
 COMMANDS = {
-    "train-cls": "gnn_lab.graph_cls",
-    "train-reg": "gnn_lab.graph_reg",
-    "baseline":  "gnn_lab.baselines",
+    "train-graph-cls": "gnn_lab.graph_cls",
+    "train-graph-reg": "gnn_lab.graph_reg",
 }
 
 if __name__ == "__main__":
