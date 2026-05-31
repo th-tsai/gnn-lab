@@ -228,3 +228,6 @@ dist/
 
 # Result
 .results/
+
+# Test
+.tests/
